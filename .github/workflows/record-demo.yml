@@ -1,0 +1,148 @@
+name: Capture the Blood demo
+on:
+  push:
+    branches: [validation/authkit-e0575d4]
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: e688539aaa169b9bbf404d2ee0d6a54740663d6e
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Launch a temporary sandbox
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.19/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version 0.0.19
+          export PATH="$HOME/.blood/bin:$PATH"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          ./setup.sh
+          npm install --prefix e2e --no-save --no-package-lock playwright@1.62.1
+          node e2e/node_modules/playwright/cli.js install chromium
+      - name: Film the browser with a disposable user
+        run: |
+          node <<'NODE'
+          // Record only approved public views. No storage state, callback, password or OTP frames.
+          const fs = require('node:fs')
+          const dest = process.env.RUNNER_TEMP + '/take/'
+          fs.mkdirSync(dest, {recursive:true})
+          const record = async (p, a) => {
+            const snap = async name => p.screenshot({type:'jpeg',quality:97,path:dest+name+'.jpg',timeout:12000})
+            const box = async s => p.locator(s).first().boundingBox()
+            const info = obj => fs.writeFileSync(dest+a+'.json', JSON.stringify(obj))
+            if(a==='home') {
+              await p.mouse.move(816,465)
+              await snap('home')
+              const signup=await box('[href="/register"]')
+              await p.hover('[href="/register"]')
+              await snap('signup')
+              info({signup})
+            }
+            if(a==='email'){
+              const input = p.locator('input[type=email]:visible').first()
+              await input.waitFor()
+              await p.waitForLoadState('networkidle')
+              await input.fill('')
+              await input.focus()
+              const submit=p.locator('button[type=submit]:visible').first()
+              info({input:await input.boundingBox(),submit:await submit.boundingBox()})
+              await snap('type00')
+              let i = 0
+              for(const char of 'ada@lovelace.test') {
+                await p.keyboard.type(char)
+                await snap('type'+String(++i).padStart(2,'0'))
+              }
+              await submit.hover()
+              await snap('continue')
+            }
+            if(a==='session'){
+              await p.waitForSelector('#donor')
+              await p.addStyleTag({content:`
+                #uid,#sid,#din{font-size:0!important}
+                #uid::before,#sid::before{font:600 14px/1.45 "Courier New",monospace}
+                #uid::before{content:"user_••••••••••••••••"}
+                #sid::before{content:"session_••••••••••••••••"}
+                #din::before{font:9px Arial;content:"AUTHKIT  •  DEMO"}
+                #bars{visibility:hidden}
+                .label>div:nth-child(2){background:repeating-linear-gradient(90deg,#151515 0 2px,transparent 2px 4px,#151515 4px 5px,transparent 5px 7px,#151515 7px 11px,transparent 11px 13px) 50% 5px / 92% 24px no-repeat}
+              `})
+              if (!await p.evaluate(()=>['#uid','#sid','#din'].every(sel=>getComputedStyle(document.querySelector(sel)).fontSize==='0px')&&getComputedStyle(document.querySelector('#bars')).visibility==='hidden')) throw Error('redaction')
+              const refresh=await box('#refresh button'),logout=await box('form[action="/logout"] button')
+              const meta={refresh,logout,card:await box('.card'),rig:await box('.rig'),timeline:[]}
+              await p.mouse.move(1000,635)
+              await snap('start')
+              const base=Date.now()
+              // Capture the real access token lifetime, leaving enough time to refresh manually.
+              for(let i=0;i<163;i++){
+                await p.waitForTimeout(Math.max(0,base+i*1620-Date.now()))
+                const t=await p.innerText('#left')
+                if(!/^\d+:\d\d$/.test(t)||t.startsWith('0:0'))break
+                await snap('time'+String(i).padStart(3,'0'))
+                meta.timeline.push(t)
+                if(i%40===0)console.log('Time-lapse',i,t)
+              }
+              info(meta)
+              await p.mouse.move(refresh.x+refresh.width/2,refresh.y+refresh.height/2)
+              await snap('hover')
+              const session=await p.context().newCDPSession(p)
+              let k=0
+              const timestamps=[]
+              session.on('Page.screencastFrame',async ({data,sessionId,metadata})=>{
+                session.send('Page.screencastFrameAck',{sessionId}).catch(()=>{})
+                if(k>=210)return
+                timestamps.push(metadata.timestamp)
+                fs.writeFileSync(dest+'refill'+String(k++).padStart(3,'0')+'.jpg',Buffer.from(data,'base64'))
+              })
+              await session.send('Page.startScreencast',{format:'jpeg',quality:96,everyNthFrame:1})
+              await p.waitForTimeout(450)
+              await p.click('#refresh button')
+              await p.waitForSelector('.slot svg')
+              await p.waitForTimeout(3200)
+              await session.send('Page.stopScreencast')
+              await session.detach()
+              console.log('Captured frames',k)
+              await snap('stamp')
+              await p.mouse.move(1015,660)
+              await snap('done')
+              await p.hover('form[action="/logout"] button')
+              await snap('bye')
+              info({...meta,timestamps})
+            }
+            if(a==='end'){
+              await p.waitForURL('http://localhost:8000/')
+              await p.waitForSelector('[href="/register"]')
+              await snap('end')
+            }
+          }
+          const file='e2e/e2e.cjs'
+          let src=fs.readFileSync(file,'utf8')
+          function replace(a,b){
+            if(!src.includes(a))throw Error('Source drift')
+            src=src.replace(a,()=>b)
+          }
+          replace("const { spawn }", "const record = "+record.toString().replace("const snap =", "const fs=require('fs'), dest=process.env.RUNNER_TEMP+'/take/'; const snap =")+"\nconst { spawn }")
+          replace("b.newContext({ storageState })","b.newContext({ storageState, viewport:{width:1080,height:760},deviceScaleFactor:2,locale:'en-US' })")
+          replace("const email = `ada+${crypto.randomBytes(3).toString('hex')}@lovelace.test`", "const email = 'ada@lovelace.test'")
+          replace("await p.goto(APP); await p.click('text=sign up')","await p.goto(APP); await record(p,'home'); await p.click('text=sign up'); await record(p,'email')")
+          replace("await p.getByRole('button', { name: 'Refresh now' }).click()", "await record(p,'session')")
+          replace("if (process.argv[2] === 'quick') return","await record(p,'end'); return")
+          fs.writeFileSync(file,src)
+          NODE
+          node e2e/e2e.cjs quick
+      - name: Save only sanitized shots
+        uses: actions/upload-artifact@v6
+        with:
+          name: demo-footage
+          path: ${{ runner.temp }}/take/
+          retention-days: 1
+          compression-level: 0
+      - name: Remove local sandbox credentials
+        if: always()
+        run: rm -f .env
