@@ -1,19 +1,13 @@
 # WorkOS AuthKit for Blood
 
-[Blood](https://github.com/anomalyco/blood) has HTTP. Here's how to add hosted sign-in, sign-up, session refresh and logout with [WorkOS AuthKit](https://authkit.com), using the HTTP client that ships with Blood.
-
-**Your agent can run the entire demo without a WorkOS account, a personal email address or a manual signup.** It provisions a temporary environment, signs up a test user in Chromium and gets the verification code from the WorkOS API.
+Try hosted sign-in, sign-up, session refresh and logout with [WorkOS AuthKit](https://authkit.com) in a local [Blood](https://github.com/anomalyco/blood) app.
 
 ## Before you run or adapt this demo
 
-> [!IMPORTANT]
-> **Local sandbox only.** Blood 0.0.19's [TLS implementation](https://github.com/anomalyco/blood/blob/v0.0.19/pkg/http/README.md) and cryptography are pre-alpha and unaudited. Use disposable users and test credentials only. For production, use a supported AuthKit SDK on a production-ready backend.
->
-> **Node.js 22+ is required at runtime.** Blood's [JWT package](https://github.com/anomalyco/blood/blob/v0.0.19/pkg/jwt/README.md) lacks RS256 verification and signing key retrieval (JWKS). On every sign-in and refresh, Blood starts a Node.js process that uses `jose` to verify the token. This requires direct HTTPS access to WorkOS discovery and signing keys. If verification fails, stop and report the failure. Never fall back to decoding the token.
->
-> **Revocation takes effect at the next refresh.** The server checks verified claims in memory on each protected request. A revoked session can retain access until its current token expires. Restarting the app clears all local sessions.
+> [!WARNING]
+> **Do not use this demo in production.** Run it locally with a WorkOS sandbox, disposable users and test credentials. Never use real customer data.
 
-See the [integration notes](notes/FRICTION_LOG.md) for network requirements, issuer settings and failure handling.
+Your agent can run the demo without a WorkOS account, personal inbox or manual signup. It creates a temporary environment and verifies a test user automatically. Read the [runtime requirements and limitations](#runtime-requirements-and-limitations) before setup.
 
 ## Give your agent a prompt
 
@@ -58,11 +52,17 @@ The run and browser commands install the pinned verifier automatically. Every li
 
 Setup leaves an existing user-managed `.env` alone. For an explicitly chosen sandbox with both localhost URIs already registered, use `./setup.sh --existing --run`. The browser tests use only the temporary environment. See [setup and troubleshooting](skills/blood-authkit/SKILL.md#troubleshooting).
 
+## Runtime requirements and limitations
+
+- **Local use only.** Blood 0.0.19’s [TLS and cryptography](https://github.com/anomalyco/blood/blob/v0.0.19/pkg/http/README.md) are pre-alpha and unaudited. For production, use a supported AuthKit SDK on a production-ready backend.
+- **Node.js 22+ is required at runtime.** Blood 0.0.19’s [JWT package](https://github.com/anomalyco/blood/blob/v0.0.19/pkg/jwt/README.md) lacks RS256 verification and signing key retrieval (JWKS). Each sign-in and refresh starts a Node.js process that uses `jose` to verify the token. It needs direct HTTPS access to WorkOS discovery and signing keys. If verification fails, stop and report it. Never accept an unverified token.
+- **The app detects revocation at the next refresh.** A user may retain access until the current token expires. Restarting the app clears all local sessions.
+
 ## How it works
 
 1. `GET /login` or `GET /register` creates a random state and PKCE verifier, stores both in a ten-minute HttpOnly cookie and sends AuthKit the state and S256 challenge.
 2. `GET /callback` checks state and exchanges the code with its verifier. Blood passes the access token to a [Node verifier](scripts/verify-token.mjs) through a private pipe. Only after verification does the browser receive a random HttpOnly session cookie.
-3. `GET /dashboard` calls `require_session()`. The server checks the expiry of verified claims on each protected request. It keeps the claims and refresh token in memory and discards the access token. The home page hides expired identity data. Restarting clears local sessions.
+3. `GET /dashboard` calls `require_session()`. The server checks the expiry of verified claims on each protected request. It keeps the claims and refresh token in memory and discards the access token. The home page hides expired identity data.
 4. Expiry and `POST /refresh` use the same exchange. Each new token must pass signature, issuer, client, lifetime and identity checks before the session changes. A terminal `400 invalid_grant` clears the session. Temporary failures get bounded retries. If refresh still fails, the route returns 503 and keeps the session for a later attempt.
 5. `POST /logout` clears the local session and redirects through AuthKit to the configured sign-out URI.
 
