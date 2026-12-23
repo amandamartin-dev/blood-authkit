@@ -4,7 +4,7 @@ Context: Blood 0.0.19, an early pre-alpha language, on Linux x86-64. I wired Wor
 
 Bottom line: **AuthKit is a small amount of code in Blood, and the whole flow works against the real API.** I tested it with a real browser and a temporary WorkOS environment (`workos profile provision`, CLI 0.24.0): sign-up through `/register`, email verification, the callback, the dashboard, logout, logging back in, a refresh after the real 5-minute expiry, and logging out when a revoked session's refresh fails.
 
-**One gap:** the machine I used only reaches the internet through a proxy, which Blood's HTTP client doesn't support. For the browser run, one line in a scratch copy sent the app's WorkOS requests with `curl` instead. So the routes, cookies, JSON, and token handling ran against real WorkOS, but Blood's own TLS connection to `api.workos.com` hasn't been tested.
+The unmodified app passed that whole run on macOS 27.2.1 on Apple silicon (M5), using Blood's own HTTPS connection to `api.workos.com`.
 
 ## AuthKit/WorkOS, ranked by severity
 
@@ -34,7 +34,7 @@ Bottom line: **AuthKit is a small amount of code in Blood, and the whole flow wo
 
 ### 4. `@example.com` is the documented test domain, but not in a temporary environment
 
-- The [email docs](https://workos.com/docs/email) call `user@example.com` the recommended choice for test users. In a temporary environment, typing `ada@example.com` on the sign-in page sends the browser off to `dashboard.workos.com`, apparently because of the seeded test SSO connection chan's logs describe. Those runs ended on a page titled "Sign in to WorkOS". This machine couldn't open that host, so I only saw the redirect.
+- The [email docs](https://workos.com/docs/email) call `user@example.com` the recommended choice for test users. In a temporary environment, typing `ada@example.com` on the sign-in page sends the browser off to `dashboard.workos.com`, apparently because of the seeded test SSO connection chan's logs describe. Those runs ended on a page titled "Sign in to WorkOS". The cloud machine I used couldn't open that host, so I only saw the redirect.
 - Workaround: `.test` addresses such as `ada@lovelace.test`.
 - Ask: seed the test connection on a domain the docs don't recommend for something else, or label the hop.
 
@@ -68,7 +68,7 @@ Bottom line: **AuthKit is a small amount of code in Blood, and the whole flow wo
 
 ### 3. The HTTP client has no proxy support
 
-- `pkg/http`'s client doesn't read `HTTPS_PROXY`, and I found no `CONNECT` tunnel support. On the machine used here, all traffic has to go through a proxy. The login redirect works, because the browser does it, and then the callback fails with `dns api.workos.com: no address found`.
+- `pkg/http`'s client doesn't read `HTTPS_PROXY`, and I found no `CONNECT` tunnel support. I hit this on a cloud machine where all traffic has to go through a proxy. The login redirect works, because the browser does it, and then the callback fails with `dns api.workos.com: no address found`.
 - Ask: honor `HTTPS_PROXY`, or say in the README that it isn't supported.
 
 ### 4. A failed request's description leaves out the response body
@@ -104,6 +104,7 @@ Bottom line: **AuthKit is a small amount of code in Blood, and the whole flow wo
 
 ### Small things
 
+- On a machine that has never fetched `http`, `blood check`, `blood test` and `blood run` all stop with `run blood pkg fetch`. It's easy to miss, because later clones on the same machine work without it.
 - `std.sys.Random.Fixed` returns the same bytes on every call, so a test can't show that two IDs differ.
 - `http.RouteConflict` is an enum and most other errors here are structs, so `RouteConflict { .. }` in a `catch` doesn't compile. Binding it with `e =>` does.
 - HTTP is in `pkg/http`, not `std`. I looked in `std` first.

@@ -730,7 +730,7 @@ AuthKit brings the features below, set up in the WorkOS dashboard. The sign-in m
 | Security | MFA (authenticator app), Radar bot and brute-force protection, user impersonation |
 | Enterprise | SAML/OIDC SSO routed by email domain, Directory Sync (SCIM), organizations, RBAC |
 
-This repo tested email + password end to end, with one gap: Blood's own TLS connection to WorkOS wasn't part of that run ([details](notes/FRICTION_LOG.md)). See the [AuthKit docs](https://workos.com/docs/authkit) for each method's setup.
+This repo tested email + password end to end. See the [AuthKit docs](https://workos.com/docs/authkit) for each method's setup.
 
 ## Run this demo
 
