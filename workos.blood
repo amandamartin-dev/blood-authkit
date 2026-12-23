@@ -1,0 +1,126 @@
+/// WorkOS AuthKit: three URLs, two token calls and the session claims in the access token.
+namespace authkit
+
+priv const API: str = "https://api.workos.com"
+
+/// The same settings as Laravel's WorkOS starter kit.
+pub struct WorkOS {
+    pub client_id: str
+    pub api_key: str
+    pub redirect_url: str
+}
+
+@derive(Eq, Show)
+pub struct MissingEnv { pub name: str }
+
+/// The user as WorkOS returns it, inline in the authenticate response.
+@derive(std.Json)
+pub struct User { pub id: str, pub email: str }
+
+@derive(std.Json)
+pub struct Tokens { pub access_token: str, pub refresh_token: str }
+
+@derive(std.Json)
+priv struct SignIn { user: User, access_token: str, refresh_token: str }
+
+/// Why WorkOS didn't answer with a session.
+@derive(Eq, Show)
+pub struct Refused { pub why: str }
+
+/// What this app reads from the access token: the AuthKit session ID and the expiry, in Unix seconds.
+@derive(std.Json)
+pub struct Claims { pub sid: str, pub exp: i64 }
+
+@derive(std.Json)
+priv struct CodeGrant { client_id: str, client_secret: str, grant_type: str, code: str }
+
+@derive(std.Json)
+priv struct RefreshGrant { client_id: str, client_secret: str, grant_type: str, refresh_token: str }
+
+pub fn WorkOS.from_env() -> WorkOS needs { std.sys.Env } fails { MissingEnv } {
+    WorkOS {
+        client_id: required("WORKOS_CLIENT_ID")?
+        api_key: required("WORKOS_API_KEY")?
+        redirect_url: std.sys.Env.var_non_empty("WORKOS_REDIRECT_URL") ?? "http://localhost:8000/callback"
+    }
+}
+
+priv fn required(name: str) -> str needs { std.sys.Env } fails { MissingEnv } {
+    std.sys.Env.var_non_empty(name) ?? fail MissingEnv { name: name.clone() }
+}
+
+/// AuthKit's hosted page. `sign_up` opens it on the sign-up screen.
+pub fn WorkOS.authorize_url(w: WorkOS, state: str, sign_up: bool) -> str {
+    let query: Vec<(str, str)> = [
+        ("response_type", "code"),
+        ("client_id", w.client_id.clone()),
+        ("redirect_uri", w.redirect_url.clone()),
+        ("provider", "authkit"),
+        ("state", state.clone()),
+    ]
+    if sign_up { query.push(("screen_hint", "sign-up")) }
+    url("/user_management/authorize", query)
+}
+
+priv fn url(path: str, query: Vec<(str, str)>) -> str {
+    let out = "$API$path"
+    for i in 0..query.len() {
+        out.push(if i == 0 { "?" } else { "&" })
+        std.url.push_query(mut out, query[i].0, query[i].1)
+    }
+    out
+}
+
+/// Trades the callback's code for a session.
+pub fn WorkOS.exchange(w: WorkOS, code: str) -> Session needs { http.Client } fails { Refused } {
+    let answer = authenticate<CodeGrant, SignIn>(CodeGrant {
+        client_id: w.client_id.clone()
+        client_secret: w.api_key.clone()
+        grant_type: "authorization_code"
+        code: code.clone()
+    })?
+    let SignIn { user, access_token, refresh_token } = answer
+    session_of(user.email, Tokens { access_token, refresh_token })?
+}
+
+/// `session` with new tokens. Fails once the AuthKit session has ended, for example when it's
+/// revoked in the dashboard.
+pub fn WorkOS.refresh(w: WorkOS, session: Session) -> Session needs { http.Client } fails { Refused } {
+    let tokens = authenticate<RefreshGrant, Tokens>(RefreshGrant {
+        client_id: w.client_id.clone()
+        client_secret: w.api_key.clone()
+        grant_type: "refresh_token"
+        refresh_token: session.tokens.refresh_token.clone()
+    })?
+    session_of(session.email.clone(), move tokens)?
+}
+
+priv fn authenticate<G: std.Json, A: std.Json>(grant: G) -> A needs { http.Client } fails { Refused } {
+    let req = http.ClientRequest.post("$API/user_management/authenticate").with_json(grant)
+    try { http.Client.execute(req)?.filter_status_ok()?.json<A>()? } catch {
+        e => fail Refused { why: e.describe() }
+    }
+}
+
+priv fn session_of(move email: str, move tokens: Tokens) -> Session fails { Refused } {
+    let claims = try { Claims.read(tokens.access_token)? } catch {
+        std.Malformed { .. } => fail Refused { why: "the access token isn't a JWT" }
+        std.json.Bad { .. } => fail Refused { why: "the access token has no sid or exp claim" }
+    }
+    Session { email, tokens, claims }
+}
+
+/// Ends the AuthKit session, then sends the browser to the app homepage URL set in WorkOS.
+pub fn logout_url(sid: str) -> str {
+    url("/user_management/sessions/logout", [("session_id", sid.clone())])
+}
+
+/// Reads the claims without checking the signature. That's only safe because the token comes
+/// straight from WorkOS over TLS and never leaves this server. `pkg/jwt` has no RS256, which
+/// AuthKit signs with, so never pass a token from a browser or another service to this.
+pub fn Claims.read(access_token: str) -> Claims fails { std.Malformed, std.json.Bad } {
+    let parts = access_token.split(".")
+    if parts.len() != 3 { fail std.Malformed { at: 0 } }
+    let payload = std.enc.base64_decode_vec(parts[1], .UrlNoPad)?
+    std.json.decode<Claims>(std.text.from_utf8(payload)?)?
+}
