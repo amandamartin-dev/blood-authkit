@@ -1,0 +1,179 @@
+/// The whole login flow with the network, clock and randomness replaced: no WorkOS account needed.
+namespace authkit
+
+priv const AUTHENTICATE: str = "/user_management/authenticate"
+priv const SIGNED_IN: str = "Cookie: authkit_session=abc"
+
+priv bundle Offline = { std.sys.Clock.Test, std.sys.Random.Fixed, std.sys.Stdio.Null, Sessions.Memory }
+
+priv fn test_workos() -> WorkOS {
+    WorkOS { client_id: "client_123", api_key: "sk_test_123", redirect_url: "http://localhost:8000/callback" }
+}
+
+/// An access token shaped like AuthKit's. Only the claims matter here.
+priv fn token(exp: i64) -> str {
+    let claims = std.enc.base64_str("{\"iss\":\"https://api.workos.com\",\"sub\":\"user_1\",\"sid\":\"session_1\",\"exp\":$exp}", .UrlNoPad)
+    "e30.$claims.c2ln"
+}
+
+priv fn authenticated(exp: i64, refresh_token: str) -> str {
+    let access_token = token(exp)
+    "{\"user\":{\"object\":\"user\",\"id\":\"user_1\",\"email\":\"ada@lovelace.dev\",\"first_name\":null},\"organization_id\":null,\"access_token\":\"$access_token\",\"refresh_token\":\"$refresh_token\",\"authentication_method\":\"Password\"}"
+}
+
+/// Saves a session whose access token expires at `exp`, under the ID in `SIGNED_IN`.
+priv fn save_session(exp: i64) needs { Sessions } {
+    Sessions.save("abc", Session {
+        email: "ada@lovelace.dev"
+        tokens: Tokens { access_token: token(exp), refresh_token: "refresh_1" }
+        claims: Claims { sid: "session_1", exp }
+    })
+}
+
+priv fn location(answer: http.Response) -> str { answer.header("Location") ?? "" }
+
+priv fn body(answer: http.Response) -> str { std.bytes.to_str(answer.body.as_bytes()) ?? "" }
+
+priv fn sent(i: u64) -> str needs { http.ClientStubCtrl } {
+    match http.ClientStubCtrl.requests()[i].body {
+        .Json { data } => data.clone()
+        _ => ""
+    }
+}
+
+/// The value `/login` puts in the state cookie, which `Random.Fixed` makes the same every time.
+priv fn state() -> str needs { std.sys.Random } fails { std.os.Errno } { random_id()? }
+
+test "the home page offers login to guests and logout to users" {
+    provide { Offline, http.Client.Stub(.empty()), Web(test_workos()) } {
+        assert body(http.call(.Get, "/")).contains("href=\"/login\"")
+        save_session(300)
+        let home = body(http.call(.Get, "/", SIGNED_IN))
+        assert home.contains("ada@lovelace.dev")
+        assert home.contains("action=\"/logout\"")
+    }
+}
+
+test "login redirects to AuthKit and keeps the state in a cookie" {
+    provide { Offline, http.Client.Stub(.empty()), Web(test_workos()) } {
+        let answer = http.call(.Get, "/login")
+        let state = state()?
+        assert answer.status == 303
+        assert location(answer) == "https://api.workos.com/user_management/authorize?response_type=code&client_id=client_123&redirect_uri=http%3A%2F%2Flocalhost%3A8000%2Fcallback&provider=authkit&state=$state"
+        assert answer.headers.contains("Set-Cookie: authkit_state=$state; Path=/; Max-Age=600; SameSite=Lax; HttpOnly")
+    }
+}
+
+test "register opens AuthKit on the sign-up screen" {
+    provide { Offline, http.Client.Stub(.empty()), Web(test_workos()) } {
+        assert location(http.call(.Get, "/register")).ends_with("&screen_hint=sign-up")
+    }
+}
+
+test "a callback with the wrong state never reaches WorkOS" {
+    provide { Offline, http.Client.Stub(.empty()), Web(test_workos()) } {
+        assert http.call(.Get, "/callback?code=code_1&state=evil", "Cookie: authkit_state=good").status == 400
+        assert http.call(.Get, "/callback?code=code_1&state=good").status == 400
+        assert http.call(.Get, "/callback?code=code_1&state=", "Cookie: authkit_state=").status == 400
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "a callback exchanges the code and starts a session" {
+    provide { Offline, http.Client.Stub(.empty()), Web(test_workos()) } {
+        http.ClientStubCtrl.on_post(AUTHENTICATE, 200, authenticated(300, "refresh_1"))
+        let state = state()?
+        let answer = http.call(.Get, "/callback?code=code_1&state=$state", "Cookie: authkit_state=$state")
+        assert answer.status == 303
+        assert location(answer) == "/dashboard"
+        assert answer.headers.contains("Set-Cookie: authkit_session=$state; Path=/; SameSite=Lax; HttpOnly")
+        assert answer.headers.contains("Set-Cookie: authkit_state=; Path=/; Max-Age=0")
+        assert !answer.headers.contains("refresh_1")
+        assert sent(0) == "{\"client_id\":\"client_123\",\"client_secret\":\"sk_test_123\",\"grant_type\":\"authorization_code\",\"code\":\"code_1\"}"
+        assert body(http.call(.Get, "/dashboard", "Cookie: authkit_session=$state")).contains("ada@lovelace.dev")
+    }
+}
+
+test "a code WorkOS refuses doesn't start a session" {
+    provide { Offline, http.Client.Stub(.empty()), Web(test_workos()) } {
+        http.ClientStubCtrl.on_post(AUTHENTICATE, 400, "{\"error\":\"invalid_grant\"}")
+        let answer = http.call(.Get, "/callback?code=used&state=good", "Cookie: authkit_state=good")
+        assert answer.status == 502
+        assert !answer.headers.contains("authkit_session")
+    }
+}
+
+test "cancelling at AuthKit goes home" {
+    provide { Offline, http.Client.Stub(.empty()), Web(test_workos()) } {
+        let answer = http.call(.Get, "/callback?error=access_denied&state=good", "Cookie: authkit_state=good")
+        assert location(answer) == "/"
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "the dashboard sends guests to login" {
+    provide { Offline, http.Client.Stub(.empty()), Web(test_workos()) } {
+        assert location(http.call(.Get, "/dashboard")) == "/login"
+        assert location(http.call(.Get, "/dashboard", "Cookie: authkit_session=guess")) == "/login"
+    }
+}
+
+test "a live access token makes no calls and an expired one is refreshed once" {
+    provide { Offline, http.Client.Stub(.empty()), Web(test_workos()) } {
+        http.ClientStubCtrl.on_post(AUTHENTICATE, 200, authenticated(900, "refresh_2"))
+        save_session(300)
+        assert http.call(.Get, "/dashboard", SIGNED_IN).status == 200
+        assert http.ClientStubCtrl.request_count() == 0
+
+        std.sys.Clock.Test.advance(std.time.seconds(301))
+        assert http.call(.Get, "/dashboard", SIGNED_IN).status == 200
+        assert sent(0) == "{\"client_id\":\"client_123\",\"client_secret\":\"sk_test_123\",\"grant_type\":\"refresh_token\",\"refresh_token\":\"refresh_1\"}"
+        assert http.call(.Get, "/dashboard", SIGNED_IN).status == 200
+        assert http.ClientStubCtrl.request_count() == 1
+
+        // The next refresh uses the rotated token.
+        std.sys.Clock.Test.advance(std.time.seconds(600))
+        let _ = http.call(.Get, "/dashboard", SIGNED_IN)
+        assert sent(1).contains("\"refresh_token\":\"refresh_2\"")
+    }
+}
+
+test "a failed refresh logs the user out" {
+    provide { Offline, http.Client.Stub(.empty()), Web(test_workos()) } {
+        http.ClientStubCtrl.on_post(AUTHENTICATE, 400, "{\"error\":\"invalid_grant\",\"error_description\":\"Session has already ended.\"}")
+        save_session(300)
+        std.sys.Clock.Test.advance(std.time.seconds(300))
+        let answer = http.call(.Get, "/dashboard", SIGNED_IN)
+        assert location(answer) == "/"
+        assert answer.headers.contains("Set-Cookie: authkit_session=; Path=/; Max-Age=0")
+        assert location(http.call(.Get, "/dashboard", SIGNED_IN)) == "/login"
+    }
+}
+
+test "logout clears the session and ends it at AuthKit" {
+    provide { Offline, http.Client.Stub(.empty()), Web(test_workos()) } {
+        save_session(300)
+        let answer = http.call(.Post, "/logout", SIGNED_IN)
+        assert answer.status == 303
+        assert location(answer) == "https://api.workos.com/user_management/sessions/logout?session_id=session_1"
+        assert answer.headers.contains("Set-Cookie: authkit_session=; Path=/; Max-Age=0")
+        assert location(http.call(.Get, "/dashboard", SIGNED_IN)) == "/login"
+        assert http.call(.Get, "/logout", SIGNED_IN).status == 405
+    }
+}
+
+test "cookies are Secure when the app is served over HTTPS" {
+    let workos = WorkOS { redirect_url: "https://app.test/callback", ..test_workos() }
+    provide { Offline, http.Client.Stub(.empty()), Web(move workos) } {
+        assert http.call(.Get, "/login").headers.contains("; Secure")
+    }
+}
+
+test "settings come from the environment and name what's missing" {
+    provide { std.sys.Env.Test } {
+        assert (try WorkOS.from_env()).err() == .Some(MissingEnv { name: "WORKOS_CLIENT_ID" })
+        std.sys.Env.TestControl.set("WORKOS_CLIENT_ID", "client_123")
+        std.sys.Env.TestControl.set("WORKOS_API_KEY", "sk_test_123")
+        assert WorkOS.from_env()?.redirect_url == "http://localhost:8000/callback"
+    }
+}
