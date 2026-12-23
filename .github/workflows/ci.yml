@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      # Keep this version in step with `toolchain` in package.blood.
+      - name: Install Blood
+        run: |
+          curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.19/tools/install/install.sh
+          sh install.sh --version 0.0.19
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood check
+      - run: blood test
