@@ -27,7 +27,7 @@ Verify a protected route, refresh and logout. Tell me what you tested.
 
 ![A blood bag drains, refills and stamps the donor card after a successful refresh](notes/media/refresh.svg)
 
-The bag tracks the access token's lifetime. Click **Refresh now** to refill it and stamp the donor card immediately. The animation above speeds up time. See the [home page](notes/media/home.jpg) and [original dashboard](notes/media/dashboard.jpg).
+The bag tracks the access token's lifetime. Click **Refresh now** to refill it and stamp the donor card immediately. The animation above speeds up time. See the [home page](notes/media/home.jpg) and [dashboard after a refresh](notes/media/dashboard.jpg).
 
 ## Run the demo
 
@@ -53,7 +53,7 @@ Setup leaves an existing user-managed `.env` alone. For an explicitly chosen san
 4. Expiry and `POST /refresh` use the same exchange. A terminal `400 invalid_grant` clears the session. Temporary failures get bounded retries. If refresh still fails, the route returns 503 and keeps the session for a later attempt.
 5. `POST /logout` clears the local session and redirects through AuthKit to the configured sign-out URI.
 
-Start with [routes and cookies](app.blood), [WorkOS requests](workos.blood) and [session storage](sessions.blood). The [pages](pages.blood) own the graphics. The [browser test](e2e/e2e.cjs) and [friction log](notes/FRICTION_LOG.md) show the verification flow and setup details.
+Start with [routes and cookies](app.blood), [WorkOS requests](workos.blood) and [session storage](sessions.blood). The [pages](pages.blood) own the graphics. See the [browser test](e2e/e2e.cjs) for the verification flow and the [integration notes](notes/FRICTION_LOG.md) for common setup issues.
 
 ## What AuthKit adds
 

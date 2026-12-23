@@ -21,7 +21,7 @@ test "the bag gets the token's times and the donor card gets a stamp per refresh
 test "an email can't add markup to a page" {
     provide { Offline, http.Client.Stub(.empty()), Web(test_workos()) } {
         Sessions.save("abc", Session {
-            email: "<b>ada</b>@lovelace.dev"
+            email: "<b>ada</b>@lovelace.test"
             refresh_token: "refresh_1"
             claims: Claims { sub: "user_1", sid: "session_1", iat: 0, exp: 300 }
             refreshed: []
