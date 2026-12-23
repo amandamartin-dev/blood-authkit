@@ -132,7 +132,7 @@ test "the dashboard sends guests to login" {
 
 test "a live access token makes no calls and an expired one is refreshed once" {
     provide { Offline, http.Client.Stub(.empty()), Web(test_workos()) } {
-        http.ClientStubCtrl.on_post(AUTHENTICATE, 200, authenticated(900, "refresh_2"))
+        http.ClientStubCtrl.on_post(AUTHENTICATE, 200, authenticated(601, "refresh_2"))
         save_session(300)
         assert http.call(.Get, "/dashboard", SIGNED_IN).status == 200
         assert http.ClientStubCtrl.request_count() == 0
@@ -144,8 +144,10 @@ test "a live access token makes no calls and an expired one is refreshed once" {
         assert http.ClientStubCtrl.request_count() == 1
 
         // The next refresh uses the rotated token.
-        std.sys.Clock.Test.advance(std.time.seconds(600))
-        let _ = http.call(.Get, "/dashboard", SIGNED_IN)
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post(AUTHENTICATE, 200, authenticated(901, "refresh_3"))
+        std.sys.Clock.Test.advance(std.time.seconds(300))
+        assert http.call(.Get, "/dashboard", SIGNED_IN).status == 200
         assert sent(1).contains("\"refresh_token\":\"refresh_2\"")
     }
 }
@@ -250,5 +252,20 @@ test "a temporary callback error never retries a one-time code" {
         assert answer.status == 502
         assert !answer.headers.contains("authkit_session")
         assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "a refresh returning an already expired token cannot unlock the dashboard" {
+    provide { Offline, http.Client.Stub(.empty()), Web(test_workos()) } {
+        save_session(300)
+        std.sys.Clock.Test.advance(std.time.seconds(310))
+        http.ClientStubCtrl.on_post(AUTHENTICATE, 200, authenticated(310, "refresh_2"))
+        let answer = http.call(.Get, "/dashboard", SIGNED_IN)
+        assert answer.status == 503
+        assert !body(answer).contains("ada@lovelace.dev")
+        assert !answer.headers.contains("Set-Cookie")
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post(AUTHENTICATE, 200, authenticated(610, "refresh_3"))
+        assert body(http.call(.Get, "/dashboard", SIGNED_IN)).contains("data-refreshed=\"310 \"")
     }
 }

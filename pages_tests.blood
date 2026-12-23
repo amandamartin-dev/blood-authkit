@@ -11,8 +11,10 @@ test "the bag gets the token's times and the donor card gets a stamp per refresh
         std.sys.Clock.Test.advance(std.time.seconds(250))
         assert body(http.call(.Get, "/dashboard", SIGNED_IN)).contains("data-left=\"290\" data-life=\"300\" data-refreshed=\"310 \"")
 
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post(AUTHENTICATE, 200, authenticated(910, "refresh_3"))
         std.sys.Clock.Test.advance(std.time.seconds(300))
-        assert body(http.call(.Get, "/dashboard", SIGNED_IN)).contains("data-refreshed=\"310 610 \"")
+        assert body(http.call(.Get, "/dashboard", SIGNED_IN)).contains("data-left=\"300\" data-life=\"300\" data-refreshed=\"310 610 \"")
     }
 }
 
