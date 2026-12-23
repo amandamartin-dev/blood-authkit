@@ -3,9 +3,9 @@ namespace authkit
 
 pub struct Session {
     pub email: str
-    pub tokens: Tokens
+    pub refresh_token: str
     pub claims: Claims
-    /// When its access token was refreshed, in Unix seconds.
+    /// Demo only. The donor card shows a stamp for each successful refresh.
     pub refreshed: Vec<i64>
 }
 

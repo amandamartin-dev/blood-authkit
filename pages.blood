@@ -42,7 +42,7 @@ priv fn dashboard_page(session: Session, now: i64) -> http.Response {
     row(mut b, "Session", "sid", claims.sid)
     b.raw(COUNTDOWN)
     log_out(mut b)
-    b.raw("</div></main><script>")
+    b.raw("</div><div id=\"notice\" role=\"status\"></div></div></main><script>")
     b.raw(SCRIPT)
     b.raw("</script>")
     http.Response.html(200, b.finish())
@@ -93,6 +93,8 @@ priv const COUNTDOWN: str = r##"</dl>
     <footer><span id="tx"></span>. One stamp each time the token is refreshed.</footer>
   </div>
   <div class="dry"><span class="dim">runs dry in</span><span class="clock" id="left"></span><span class="dim">one drop per second</span></div>
+  <div class="go">
+    <form id="refresh" method="post" action="/refresh"><button class="btn main">Refresh now</button></form>
 "##
 
 priv const STYLE: str = r###"
@@ -109,11 +111,14 @@ canvas{display:block}
 .go{display:flex;gap:12px;flex-wrap:wrap;margin:22px 0 14px}
 .btn{border:1px solid var(--red);background:#090808cc;padding:11px 20px;cursor:pointer;text-decoration:none}
 .btn.main{background:var(--red);color:#090808;font-weight:600}
+.btn:disabled{opacity:.65;cursor:wait}
+#notice{min-height:1.65em;color:var(--dim)}
 .btn:hover{background:var(--hot);border-color:var(--hot);color:#090808}
 :focus-visible{outline:2px solid #fff;outline-offset:3px}
 .dim{color:var(--dim)}
 #donor{max-width:1020px;margin:0 auto;padding:26px 24px 80px;display:grid;grid-template-columns:340px minmax(0,1fr);gap:clamp(24px,6vw,84px);align-items:center;min-height:100vh}
 .rig{position:relative;width:340px;height:660px}
+@media(max-width:388px){#donor{overflow-x:clip}.rig{transform:scale(.82);margin:-56px 0}}
 .rig canvas{width:340px;height:660px;-webkit-mask:linear-gradient(#000 92%,#0000);mask:linear-gradient(#000 92%,#0000)}
 .label{position:absolute;left:80px;top:158px;width:180px;background:var(--paper);color:#161212;font:9px/1.35 "Helvetica Neue",Arial,sans-serif;border-radius:3px;overflow:hidden;box-shadow:0 1px 5px #0009}
 .label>div{border-bottom:1px solid #161212;padding:5px 7px}
@@ -243,20 +248,38 @@ const root = $('#donor'), read = el => ({ left: +el.dataset.left, life: +el.data
 let token = read(root), due = performance.now() + token.left * 1000, asking = false
 let fill = 0, slosh = 0, sloshV = 0, pour = 1, last = 0
 const remain = () => Math.max(0, (due - performance.now()) / 1000)
-// Asks the server for the dashboard again, which refreshes an expired token or ends the session.
-async function transfuse() {
-  asking = true
+// Both automatic and manual exchanges use the server's session guard.
+const refresh = $('#refresh button'), notice = $('#notice')
+let retryAt = 0, retries = 0
+$('#refresh').onsubmit = event => { event.preventDefault(); transfuse(true) }
+async function transfuse(manual = false) {
+  if (asking) return
+  asking = refresh.disabled = true
+  notice.textContent = 'Refreshing…'
   try {
-    const answer = await fetch('/dashboard')
-    if (answer.redirected || !answer.ok) return location.assign('/')
-    const next = read(new DOMParser().parseFromString(await answer.text(), 'text/html').querySelector('#donor')), fresh = next.refreshed.length > token.refreshed.length
+    const answer = await fetch(manual ? '/refresh' : '/dashboard', {
+      method: manual ? 'POST' : 'GET', cache: 'no-store', mode: 'same-origin'
+    })
+    if (answer.status === 503) throw Error('temporary')
+    if (!answer.ok || new URL(answer.url).pathname !== '/dashboard') return location.assign('/')
+    const doc = new DOMParser().parseFromString(await answer.text(), 'text/html')
+    const donor = doc.querySelector('#donor')
+    if (!donor || doc.querySelector('#sid').textContent !== $('#sid').textContent) return location.reload()
+    const next = read(donor), fresh = next.refreshed.length > token.refreshed.length
     token = next; due = performance.now() + token.left * 1000; stamp()
     if (fresh) { pour = 1; sloshV += 2.4; ink(true) }
-  } catch { await new Promise(r => setTimeout(r, 5000)) } // The server is unreachable. Try again shortly.
-  asking = false
+    notice.textContent = fresh ? 'Token refreshed.' : ''
+    retries = retryAt = 0
+  } catch {
+    // Stop after two automatic rechecks. The button still works during an outage.
+    retries = manual ? 0 : retries + 1
+    retryAt = retries > 2 ? Infinity : performance.now() + 5000 * Math.max(1, retries)
+    notice.textContent = remain() || retries > 2 ? 'Refresh unavailable. Please try again.' : 'Refresh unavailable. Retrying…'
+  } finally { asking = refresh.disabled = false }
 }
 function stepBag(dt) {
-  const left = remain(), s = Math.ceil(left); if (!left && !asking) transfuse()
+  const left = remain(), s = Math.ceil(left)
+  if (!left && !asking && performance.now() >= retryAt) transfuse()
   fill += (left / token.life - fill) * Math.min(1, dt * (pour > .05 ? 1.9 : 8)); pour *= Math.exp(-dt * .8)
   sloshV += (-slosh * 34 - sloshV * 1.5) * dt; slosh = clamp(slosh + sloshV * dt, -1.6, 1.6)
   $('#left').textContent = `${s / 60 | 0}:${String(s % 60).padStart(2, '0')}`

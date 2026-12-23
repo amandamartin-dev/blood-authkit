@@ -25,7 +25,7 @@ priv fn authenticated(exp: i64, refresh_token: str) -> str {
 priv fn save_session(exp: i64) needs { Sessions } {
     Sessions.save("abc", Session {
         email: "ada@lovelace.dev"
-        tokens: Tokens { access_token: token(exp), refresh_token: "refresh_1" }
+        refresh_token: "refresh_1"
         claims: Claims { sub: "user_1", sid: "session_1", iat: exp - 300, exp }
         refreshed: []
     })
@@ -150,13 +150,14 @@ test "a live access token makes no calls and an expired one is refreshed once" {
     }
 }
 
-test "a failed refresh logs the user out" {
+test "400 invalid_grant ends a session without retrying" {
     provide { Offline, http.Client.Stub(.empty()), Web(test_workos()) } {
         http.ClientStubCtrl.on_post(AUTHENTICATE, 400, "{\"error\":\"invalid_grant\",\"error_description\":\"Session has already ended.\"}")
         save_session(300)
         std.sys.Clock.Test.advance(std.time.seconds(300))
         let answer = http.call(.Get, "/dashboard", SIGNED_IN)
         assert location(answer) == "/"
+        assert http.ClientStubCtrl.request_count() == 1
         assert answer.headers.contains("Set-Cookie: authkit_session=; Path=/; Max-Age=0")
         assert location(http.call(.Get, "/dashboard", SIGNED_IN)) == "/login"
     }
@@ -187,5 +188,67 @@ test "settings come from the environment and name what's missing" {
         std.sys.Env.TestControl.set("WORKOS_CLIENT_ID", "client_123")
         std.sys.Env.TestControl.set("WORKOS_API_KEY", "sk_test_123")
         assert WorkOS.from_env()?.redirect_url == "http://localhost:8000/callback"
+    }
+}
+
+test "refresh now is a protected POST and persists the returned token" {
+    provide { Offline, http.Client.Stub(.empty()), Web(test_workos()) } {
+        assert location(http.call(.Post, "/refresh")) == "/login"
+        save_session(300)
+        assert http.call(.Get, "/refresh", SIGNED_IN).status == 405
+        assert http.ClientStubCtrl.request_count() == 0
+        http.ClientStubCtrl.on_post(AUTHENTICATE, 200, authenticated(600, "refresh_2"))
+        let answer = http.call(.Post, "/refresh", SIGNED_IN)
+        assert answer.status == 303
+        assert location(answer) == "/dashboard"
+        assert body(http.call(.Get, "/dashboard", SIGNED_IN)).contains("data-refreshed=\"0 \"")
+        assert http.ClientStubCtrl.request_count() == 1
+        let _ = http.call(.Post, "/refresh", SIGNED_IN)
+        assert sent(1).contains("refresh_2")
+    }
+}
+
+test "an outage keeps the cookie without showing protected content and recovers" {
+    provide { Offline, http.Client.Stub(.empty()), Web(test_workos()) } {
+        save_session(300)
+        std.sys.Clock.Test.advance(std.time.seconds(301))
+        http.ClientStubCtrl.on_post(AUTHENTICATE, 503, "upstream error")
+        let answer = http.call(.Get, "/dashboard", SIGNED_IN)
+        assert answer.status == 503
+        assert !answer.headers.contains("Set-Cookie")
+        assert !body(answer).contains("ada@lovelace.dev")
+        assert http.ClientStubCtrl.request_count() == 3
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post(AUTHENTICATE, 200, authenticated(601, "refresh_2"))
+        assert http.call(.Get, "/dashboard", SIGNED_IN).status == 200
+        assert sent(3).contains("refresh_1")
+    }
+}
+
+test "a rate limit, timeout or unrelated 400 cannot end the session" {
+    provide { Offline, http.Client.Stub(.empty()), Web(test_workos()) } {
+        save_session(300)
+        http.ClientStubCtrl.on_post(AUTHENTICATE, 429, "busy")
+        assert http.call(.Post, "/refresh", SIGNED_IN).status == 503
+        assert http.ClientStubCtrl.request_count() == 3
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_error(.Post, .Any, .Timeout { phase: .Total })
+        assert http.call(.Post, "/refresh", SIGNED_IN).status == 503
+        assert http.ClientStubCtrl.request_count() == 6
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post(AUTHENTICATE, 400, "{\"error\":\"invalid_client\"}")
+        assert http.call(.Post, "/refresh", SIGNED_IN).status == 503
+        assert http.ClientStubCtrl.request_count() == 7
+        assert http.call(.Get, "/dashboard", SIGNED_IN).status == 200
+    }
+}
+
+test "a temporary callback error never retries a one-time code" {
+    provide { Offline, http.Client.Stub(.empty()), Web(test_workos()) } {
+        http.ClientStubCtrl.on_post(AUTHENTICATE, 503, "unavailable")
+        let answer = http.call(.Get, "/callback?code=once&state=good", "Cookie: authkit_state=good")
+        assert answer.status == 502
+        assert !answer.headers.contains("authkit_session")
+        assert http.ClientStubCtrl.request_count() == 1
     }
 }
