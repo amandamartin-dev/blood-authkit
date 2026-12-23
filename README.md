@@ -741,10 +741,11 @@ curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
 export PATH="$HOME/.blood/bin:$PATH"
 ```
 
-Get the code and a WorkOS environment. The `npx` command needs Node.js:
+Get the code, its `http` dependency and a WorkOS environment. The `npx` command needs Node.js:
 
 ```sh
 git clone https://github.com/amandamartin-dev/blood-authkit && cd blood-authkit
+blood pkg fetch
 cp .env.example .env
 npx workos profile provision --json   # or use keys from your WorkOS dashboard
 # put WORKOS_CLIENT_ID and WORKOS_API_KEY in .env, then load it:
