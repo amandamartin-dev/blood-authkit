@@ -9,7 +9,7 @@ Blood has an HTTP server and client (`pkg/http`) but no login. This skill hands 
 
 It uses the same `.env` keys as Laravel's WorkOS starter kit: `WORKOS_CLIENT_ID`, `WORKOS_API_KEY`, `WORKOS_REDIRECT_URL`.
 
-Reference implementation: https://github.com/amandamartin-dev/blood-authkit (built against Blood 0.0.19). The code below is copied from it. The namespace is `authkit`; use the app's own.
+Reference implementation: https://github.com/amandamartin-dev/blood-authkit (built against Blood 0.0.19). The code below is copied from it, except the pages: the demo's are a joke about blood donation, and these are plain. The namespace is `authkit`; use the app's own.
 
 ## Before you start
 
@@ -23,7 +23,7 @@ Reference implementation: https://github.com/amandamartin-dev/blood-authkit (bui
 
 1. `GET /login` saves a random `state` in a short-lived cookie and redirects to AuthKit (`/user_management/authorize?provider=authkit`). `GET /register` does the same with `screen_hint=sign-up`.
 2. AuthKit redirects back to `GET /callback` with a `code` and the `state`. The app compares the state with the cookie, then posts the code to `/user_management/authenticate`. The API key is the client secret.
-3. The response has the user inline, plus an access token and a refresh token. The app reads the session ID (`sid`) and expiry (`exp`) from the access token.
+3. The response has the user inline, plus an access token and a refresh token. The app reads the user ID (`sub`), the session ID (`sid`), and the issue and expiry times (`iat`, `exp`) from the access token.
 4. The tokens stay in server memory. The browser gets a cookie holding a random session ID and nothing else.
 5. On `GET /dashboard`, an expired access token is refreshed. If WorkOS refuses, the user is logged out.
 6. `POST /logout` clears the local session, then sends the browser to `/user_management/sessions/logout?session_id=…` so AuthKit ends its session too.
@@ -116,9 +116,10 @@ priv struct SignIn { user: User, access_token: str, refresh_token: str }
 @derive(Eq, Show)
 pub struct Refused { pub why: str }
 
-/// What this app reads from the access token: the AuthKit session ID and the expiry, in Unix seconds.
+/// What this app reads from the access token: the user ID, the AuthKit session ID, and when it was
+/// issued and expires, in Unix seconds.
 @derive(std.Json)
-pub struct Claims { pub sid: str, pub exp: i64 }
+pub struct Claims { pub sub: str, pub sid: str, pub iat: i64, pub exp: i64 }
 
 @derive(std.Json)
 priv struct CodeGrant { client_id: str, client_secret: str, grant_type: str, code: str }
@@ -194,9 +195,9 @@ priv fn authenticate<G: std.Json, A: std.Json>(grant: G) -> A needs { http.Clien
 priv fn session_of(move email: str, move tokens: Tokens) -> Session fails { Refused } {
     let claims = try { Claims.read(tokens.access_token)? } catch {
         std.Malformed { .. } => fail Refused { why: "the access token isn't a JWT" }
-        std.json.Bad { .. } => fail Refused { why: "the access token has no sid or exp claim" }
+        std.json.Bad { .. } => fail Refused { why: "the access token has no sub, sid, iat or exp claim" }
     }
-    Session { email, tokens, claims }
+    Session { email, tokens, claims, refreshed: [] }
 }
 
 /// Ends the AuthKit session, then sends the browser to the default sign-out URI set in WorkOS.
@@ -227,6 +228,8 @@ pub struct Session {
     pub email: str
     pub tokens: Tokens
     pub claims: Claims
+    /// When its access token was refreshed, in Unix seconds.
+    pub refreshed: Vec<i64>
 }
 
 pub service Sessions {
@@ -291,10 +294,8 @@ pub layer Web(move workos: WorkOS): http.App needs { http.Client, Sessions, std.
 }
 
 priv fn home(req: http.Request) -> http.Response needs { Sessions } {
-    match current(req) {
-        .Some((_, session)) => page("Home", session.email, true)
-        .None => page("Home", "", false)
-    }
+    let session: Option<Session> = match current(req) { .Some((_, s)) => .Some(s), .None => .None }
+    home_page(session)
 }
 
 /// Sends the browser to AuthKit, remembering a random `state` for the callback to check.
@@ -332,7 +333,9 @@ priv fn callback(workos: WorkOS, req: http.Request) -> http.Response
 priv fn dashboard(workos: WorkOS, req: http.Request) -> http.Response
     needs { http.Client, Sessions, std.sys.Clock, std.sys.Stdio } {
     let .Some((id, session)) = current(req) else { return redirect("/login") }
-    if session.claims.exp <= std.time.wall_ns() / 1_000_000_000 {
+    let now = std.time.wall_ns() / 1_000_000_000
+    if session.claims.exp <= now {
+        let refreshed = session.refreshed.clone()
         session = try { workos.refresh(session)? } catch {
             // The AuthKit session has ended, so this one ends too.
             Refused { why } => {
@@ -341,9 +344,11 @@ priv fn dashboard(workos: WorkOS, req: http.Request) -> http.Response
                 return set_cookie(workos, redirect("/"), SESSION, "", .Some(0))
             }
         }
+        refreshed.push(now)
+        session.refreshed = refreshed
         Sessions.save(id, session.clone())
     }
-    page("Dashboard", session.email, true)
+    dashboard_page(session, now)
 }
 
 /// Ends the local session, then AuthKit's. `SameSite=Lax` keeps other sites from posting here
@@ -386,21 +391,50 @@ priv fn set_cookie(workos: WorkOS, move answer: http.Response, name: str, value:
 priv fn redirect(to: str) -> http.Response {
     http.Response.empty(303).with_header("Location", to)
 }
+```
 
-priv fn page(title: str, email: str, signed_in: bool) -> http.Response {
+`pages.blood` is plain on purpose. If the app already has pages, use its own layout and keep the two functions:
+
+```blood
+/// The pages. Swap this file for your own: the login code only calls `home_page` and `dashboard_page`.
+namespace authkit
+
+priv fn home_page(session: Option<Session>) -> http.Response {
+    let b = document("Home")
+    match session {
+        .Some(s) => {
+            b.elem("p", [], "Signed in as ${s.email}")
+            b.raw("<p><a href=\"/dashboard\">Dashboard</a></p>")
+            log_out(mut b)
+        }
+        .None => b.raw("<p><a href=\"/login\">Log in</a> or <a href=\"/register\">create an account</a></p>")
+    }
+    http.Response.html(200, b.finish())
+}
+
+/// `now` is in Unix seconds.
+priv fn dashboard_page(session: Session, now: i64) -> http.Response {
+    let b = document("Dashboard")
+    b.elem("p", [], "Signed in as ${session.email}")
+    b.elem("p", [], "User: ${session.claims.sub}")
+    b.elem("p", [], "Session: ${session.claims.sid}")
+    b.elem("p", [], "The access token expires in ${session.claims.exp - now} seconds. Refreshes so far: ${session.refreshed.len()}")
+    b.raw("<p><a href=\"/\">Home</a></p>")
+    log_out(mut b)
+    http.Response.html(200, b.finish())
+}
+
+priv fn document(title: str) -> http.HtmlBuf {
     let b = http.HtmlBuf.new()
     b.raw("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">")
     b.raw("<style>body{font:18px/1.5 system-ui;max-width:32rem;margin:15vh auto;padding:0 1rem}</style>")
-    b.elem("title", [], "$title - AuthKit for Blood")
+    b.elem("title", [], title)
     b.elem("h1", [], title)
-    if signed_in {
-        b.elem("p", [], "Signed in as $email")
-        b.raw("<p><a href=\"/\">Home</a> · <a href=\"/dashboard\">Dashboard</a></p>")
-        b.raw("<form method=\"post\" action=\"/logout\"><button>Log out</button></form>")
-    } else {
-        b.raw("<p><a href=\"/login\">Log in</a> or <a href=\"/register\">create an account</a></p>")
-    }
-    http.Response.html(200, b.finish())
+    b
+}
+
+priv fn log_out(mut b: http.HtmlBuf) {
+    b.raw("<form method=\"post\" action=\"/logout\"><button>Log out</button></form>")
 }
 ```
 
@@ -441,6 +475,7 @@ pub fn main() -> u8 {
 - A live access token makes no requests. An expired one is refreshed once, and the next refresh uses the new refresh token.
 - A failed refresh removes the session and clears the cookie.
 - Logout redirects to `…/user_management/sessions/logout?session_id=…`.
+- The dashboard shows the user and session IDs, and no token.
 
 `app_tests.blood`:
 
@@ -459,7 +494,7 @@ priv fn test_workos() -> WorkOS {
 
 /// An access token shaped like AuthKit's. Only the claims matter here.
 priv fn token(exp: i64) -> str {
-    let claims = std.enc.base64_str("{\"iss\":\"https://api.workos.com\",\"sub\":\"user_1\",\"sid\":\"session_1\",\"exp\":$exp}", .UrlNoPad)
+    let claims = std.enc.base64_str("{\"iss\":\"https://api.workos.com\",\"sub\":\"user_1\",\"sid\":\"session_1\",\"iat\":${exp - 300},\"exp\":$exp}", .UrlNoPad)
     "e30.$claims.c2ln"
 }
 
@@ -473,7 +508,8 @@ priv fn save_session(exp: i64) needs { Sessions } {
     Sessions.save("abc", Session {
         email: "ada@lovelace.dev"
         tokens: Tokens { access_token: token(exp), refresh_token: "refresh_1" }
-        claims: Claims { sid: "session_1", exp }
+        claims: Claims { sub: "user_1", sid: "session_1", iat: exp - 300, exp }
+        refreshed: []
     })
 }
 
@@ -538,6 +574,17 @@ test "a callback exchanges the code and starts a session" {
         assert !answer.headers.contains("refresh_1")
         assert sent(0) == "{\"client_id\":\"client_123\",\"client_secret\":\"sk_test_123\",\"grant_type\":\"authorization_code\",\"code\":\"code_1\"}"
         assert body(http.call(.Get, "/dashboard", "Cookie: authkit_session=$state")).contains("ada@lovelace.dev")
+    }
+}
+
+test "the dashboard shows the WorkOS user and session, and no tokens" {
+    provide { Offline, http.Client.Stub(.empty()), Web(test_workos()) } {
+        save_session(300)
+        let page = body(http.call(.Get, "/dashboard", SIGNED_IN))
+        assert page.contains("user_1")
+        assert page.contains("session_1")
+        assert !page.contains("refresh_1")
+        assert !page.contains(token(300))
     }
 }
 

@@ -12,7 +12,7 @@ priv fn test_workos() -> WorkOS {
 
 /// An access token shaped like AuthKit's. Only the claims matter here.
 priv fn token(exp: i64) -> str {
-    let claims = std.enc.base64_str("{\"iss\":\"https://api.workos.com\",\"sub\":\"user_1\",\"sid\":\"session_1\",\"exp\":$exp}", .UrlNoPad)
+    let claims = std.enc.base64_str("{\"iss\":\"https://api.workos.com\",\"sub\":\"user_1\",\"sid\":\"session_1\",\"iat\":${exp - 300},\"exp\":$exp}", .UrlNoPad)
     "e30.$claims.c2ln"
 }
 
@@ -26,7 +26,8 @@ priv fn save_session(exp: i64) needs { Sessions } {
     Sessions.save("abc", Session {
         email: "ada@lovelace.dev"
         tokens: Tokens { access_token: token(exp), refresh_token: "refresh_1" }
-        claims: Claims { sid: "session_1", exp }
+        claims: Claims { sub: "user_1", sid: "session_1", iat: exp - 300, exp }
+        refreshed: []
     })
 }
 
@@ -91,6 +92,17 @@ test "a callback exchanges the code and starts a session" {
         assert !answer.headers.contains("refresh_1")
         assert sent(0) == "{\"client_id\":\"client_123\",\"client_secret\":\"sk_test_123\",\"grant_type\":\"authorization_code\",\"code\":\"code_1\"}"
         assert body(http.call(.Get, "/dashboard", "Cookie: authkit_session=$state")).contains("ada@lovelace.dev")
+    }
+}
+
+test "the dashboard shows the WorkOS user and session, and no tokens" {
+    provide { Offline, http.Client.Stub(.empty()), Web(test_workos()) } {
+        save_session(300)
+        let page = body(http.call(.Get, "/dashboard", SIGNED_IN))
+        assert page.contains("user_1")
+        assert page.contains("session_1")
+        assert !page.contains("refresh_1")
+        assert !page.contains(token(300))
     }
 }
 

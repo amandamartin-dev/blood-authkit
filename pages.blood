@@ -1,0 +1,289 @@
+/// The pages: a title page, and a dashboard where the access token is a bag of blood. The bag drains
+/// until the token expires, and each refresh stamps the donor card. Swap this file for your own
+/// pages: the login code only calls `home_page` and `dashboard_page`.
+namespace authkit
+
+priv fn home_page(session: Option<Session>) -> http.Response {
+    let b = document("Sign in Blood")
+    b.raw(r"<main id='home'><h1>SIGN IN<br>BLOOD</h1>")
+    b.raw(r"<p>a <span class='ink'>stupidly small</span> login demo. WorkOS AuthKit, written in blood.</p>")
+    match session {
+        .Some(s) => {
+            b.raw(r"<div class='go'><a class='btn main' href='/dashboard'>see your donor card</a>")
+            log_out(mut b)
+            b.raw("</div>")
+            b.elem("div", [("class", "dim")], "signed in as ${s.email}")
+        }
+        .None => {
+            b.raw(r#"<div class="go"><a class="btn main" href="/login">sign in</a><a class="btn" href="/register">new blood? sign up</a></div>"#)
+            b.raw(r"<div class='dim'>no blood is collected. just an email.</div>")
+        }
+    }
+    b.raw("</main>")
+    http.Response.html(200, b.finish())
+}
+
+/// `now` is in Unix seconds. The script reads the token's times from the `data-` attributes.
+priv fn dashboard_page(session: Session, now: i64) -> http.Response {
+    let claims = session.claims.clone()
+    let refreshed = ""
+    for at in session.refreshed { refreshed.push("$at ") }
+    let b = document("Dashboard - Sign in Blood")
+    b.open("main", [
+        ("id", "donor"),
+        ("data-left", "${claims.exp - now}"),
+        ("data-life", "${claims.exp - claims.iat}"),
+        ("data-refreshed", refreshed),
+    ])
+    b.raw(BAG)
+    b.raw(CARD)
+    row(mut b, "Donor", "email", session.email)
+    row(mut b, "User", "uid", claims.sub)
+    row(mut b, "Session", "sid", claims.sid)
+    b.raw(COUNTDOWN)
+    log_out(mut b)
+    b.raw("</div></main><script>")
+    b.raw(SCRIPT)
+    b.raw("</script>")
+    http.Response.html(200, b.finish())
+}
+
+priv fn document(title: str) -> http.HtmlBuf {
+    let b = http.HtmlBuf.new()
+    b.raw(r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">"#)
+    b.elem("title", [], title)
+    b.raw("<style>")
+    b.raw(STYLE)
+    b.raw("</style>")
+    b
+}
+
+priv fn log_out(mut b: http.HtmlBuf) {
+    b.raw(r#"<form method="post" action="/logout"><button class="btn">stop the bleeding (log out)</button></form>"#)
+}
+
+priv fn row(mut b: http.HtmlBuf, name: str, id: str, value: str) {
+    b.elem("dt", [], name)
+    b.elem("dd", [("id", id.clone())], value)
+}
+
+priv const BAG: str = r##"
+<div class="rig">
+  <canvas id="bag" role="img" aria-label="A blood bag that drains until the access token expires"></canvas>
+  <div class="label">
+    <div class="top"><span>SIGN IN BLOOD</span><span>1 UNIT</span></div>
+    <div><svg id="bars" viewBox="0 0 160 24" preserveAspectRatio="none" aria-hidden="true"></svg><span id="din"></span></div>
+    <div class="abo"><b>A+</b><span><strong>AuthKit<br>positive</strong>access token</span></div>
+    <div>EXPIRES<br><time id="exp"></time></div>
+    <div class="warn">NOT FOR PRODUCTION USE</div>
+  </div>
+</div>
+"##
+
+priv const CARD: str = r##"
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="worn" x="-10%" y="-10%" width="120%" height="120%"><feTurbulence type="fractalNoise" baseFrequency=".07" numOctaves="3" seed="8" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.5" result="d"/><feColorMatrix in="n" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 9 0 0 0 -2.5" result="m"/><feComposite in="d" in2="m" operator="in"/></filter></svg>
+<div class="rec">
+  <h1>It's a match</h1>
+  <div class="card">
+    <header><span><svg viewBox="0 0 15 20" aria-hidden="true"><path d="M7.5 0C9 4 15 8.5 15 13a7.5 7 0 0 1-15 0C0 8.5 6 4 7.5 0Z"/></svg>DONOR CARD</span><span>A+</span></header>
+    <dl>"##
+
+priv const COUNTDOWN: str = r##"</dl>
+    <div class="slots" id="slots"></div>
+    <footer><span id="tx"></span>. One stamp each time the token is refreshed.</footer>
+  </div>
+  <div class="dry"><span class="dim">runs dry in</span><span class="clock" id="left"></span><span class="dim">one drop per second</span></div>
+"##
+
+priv const STYLE: str = r###"
+:root{--red:#dc1f3a;--hot:#ff5a6e;--dim:#a39b9c;--paper:#efeae0}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%;background:#090808;color:#f4f0ef;font:15px/1.65 ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+form{margin:0}
+a,button{color:inherit;font:inherit}
+canvas{display:block}
+#home{padding:clamp(28px,7vh,72px) clamp(20px,6vw,88px)}
+#home h1{font:400 clamp(72px,14vw,176px)/.95 Impact,Haettenschweiler,"Arial Narrow Bold",sans-serif;color:var(--red);margin:0 0 28px}
+#home p{margin:0;font-size:17px}
+.ink{background:var(--red);color:#090808;padding:1px 7px;font-weight:600}
+.go{display:flex;gap:12px;flex-wrap:wrap;margin:22px 0 14px}
+.btn{border:1px solid var(--red);background:#090808cc;padding:11px 20px;cursor:pointer;text-decoration:none}
+.btn.main{background:var(--red);color:#090808;font-weight:600}
+.btn:hover{background:var(--hot);border-color:var(--hot);color:#090808}
+:focus-visible{outline:2px solid #fff;outline-offset:3px}
+.dim{color:var(--dim)}
+#donor{max-width:1020px;margin:0 auto;padding:26px 24px 80px;display:grid;grid-template-columns:340px minmax(0,1fr);gap:clamp(24px,6vw,84px);align-items:center;min-height:100vh}
+.rig{position:relative;width:340px;height:660px}
+.rig canvas{width:340px;height:660px;-webkit-mask:linear-gradient(#000 92%,#0000);mask:linear-gradient(#000 92%,#0000)}
+.label{position:absolute;left:80px;top:158px;width:180px;background:var(--paper);color:#161212;font:9px/1.35 "Helvetica Neue",Arial,sans-serif;border-radius:3px;overflow:hidden;box-shadow:0 1px 5px #0009}
+.label>div{border-bottom:1px solid #161212;padding:5px 7px}
+.label .top{display:flex;justify-content:space-between;font-weight:700}
+.label .abo{display:flex;align-items:center;gap:9px}
+.label .abo b{font:700 46px/1 "Helvetica Neue",Arial,sans-serif;letter-spacing:-3px;padding-right:3px}
+.label .abo strong{display:block;font-size:12px;line-height:1.15}
+.label .warn{border:0;background:#161212;color:var(--paper);font-weight:700;text-align:center}
+.label svg{display:block;width:100%;height:24px}
+.label time{font:700 12px/1.2 ui-monospace,Menlo,monospace}
+.label:after{content:"";position:absolute;inset:0;background:linear-gradient(100deg,#0003,transparent 16%,#ffffff40 26%,transparent 38%,transparent 80%,#0004);pointer-events:none}
+.rec h1{font:400 clamp(44px,6.4vw,74px)/.95 Impact,Haettenschweiler,"Arial Narrow Bold",sans-serif;color:var(--red);margin:0 0 6px;text-transform:uppercase}
+.card{position:relative;max-width:560px;margin:26px 0 24px;background:var(--paper);color:#1c1515;border-radius:12px;transform:rotate(-1.2deg);box-shadow:0 1px 0 #fff8 inset,0 -1px 0 #0003 inset,0 18px 40px #000c,0 3px 8px #0009;font:12px/1.45 "Helvetica Neue",Arial,sans-serif;overflow:hidden}
+.card:before{content:"";position:absolute;inset:0;pointer-events:none;mix-blend-mode:multiply;opacity:.5;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='p'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.75' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .55 0 0 0 0 .48 0 0 0 0 .4 0 0 0 .55 -.12'/%3E%3C/filter%3E%3Crect width='220' height='220' filter='url(%23p)'/%3E%3C/svg%3E")}
+.card header{display:flex;justify-content:space-between;align-items:center;background:#b3152c;color:#fff6ef;padding:9px 18px;font-weight:700;letter-spacing:.04em}
+.card header svg{width:15px;height:20px;fill:currentColor;margin-right:9px;vertical-align:-4px}
+.card dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:7px 18px;margin:0;padding:16px 18px 14px}
+.card dt{color:#6b5a55;padding-top:2px}.card dd{margin:0;overflow-wrap:anywhere;font:14px/1.45 "Courier New",Courier,monospace;font-weight:600;border-bottom:1px solid #1c151540}
+.slots{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;padding:0 18px 8px}
+.slot{position:relative;aspect-ratio:1;border:1px dashed #8d7a73;border-radius:50%;display:grid;place-items:center;color:#8d7a73;max-width:84px;width:100%;justify-self:center}
+.slot svg{position:absolute;left:-8%;top:-8%;width:116%;height:116%;overflow:visible;mix-blend-mode:multiply}
+.slot .thump{animation:thump .22s cubic-bezier(.2,1.6,.5,1)}
+@keyframes thump{from{transform:scale(1.9);opacity:0}}
+@media(prefers-reduced-motion:reduce){.slot .thump{animation:none}}
+.card footer{padding:2px 18px 14px;color:#6b5a55}
+.dry{display:flex;gap:14px;align-items:baseline;flex-wrap:wrap;margin-bottom:24px}
+.clock{font-size:30px;line-height:1.1;font-variant-numeric:tabular-nums}
+@media(max-width:800px){#donor{grid-template-columns:minmax(0,1fr);justify-items:center;padding-top:56px}.rec{width:100%}}
+"###
+
+priv const SCRIPT: str = r###"
+'use strict'
+const $ = s => document.querySelector(s), still = matchMedia('(prefers-reduced-motion: reduce)').matches
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v))
+
+/* ---------- WebGL helpers ---------- */
+const VERT = `#version 300 es
+in vec2 a; void main(){ gl_Position = vec4(a, 0., 1.); }`
+// Studio lighting: a softbox upper left, a strip light on the right.
+const COMMON = `#version 300 es
+precision highp float; out vec4 o; uniform vec2 res; uniform float dpr, time;
+float hash(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f);
+  return mix(mix(hash(i), hash(i+vec2(1,0)), f.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), f.x), f.y); }
+float box(vec2 p, vec2 c, vec2 h, float s){ vec2 d = abs(p-c)-h; return smoothstep(s, -s, max(d.x, d.y)); }
+vec3 studio(vec3 n){ vec3 r = reflect(vec3(0,0,-1), n);
+  float bars = 1. - .8*box(r.xy, vec2(-.46,-.62), vec2(.012,.4), .012);
+  return vec3(1.,.97,.95) * (1.25*box(r.xy, vec2(-.46,-.62), vec2(.3,.2), .05)*bars + .4*box(r.xy, vec2(.74,-.05), vec2(.05,.5), .06))
+       + vec3(.10,.07,.075)*smoothstep(.6,-1.,r.y); }
+vec3 blood(float thick, float lit){ return vec3(.80,.075,.07) * exp(-vec3(.95,3.6,3.2)*thick) * lit; }
+`
+function program(canvas, body) {
+  const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false }); if (!gl) return null
+  const pr = gl.createProgram()
+  for (const [t, src] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, COMMON + body]]) {
+    const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s)
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { console.error(gl.getShaderInfoLog(s)); return null }
+    gl.attachShader(pr, s)
+  }
+  gl.linkProgram(pr); gl.useProgram(pr)
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,3,-1,-1,3]), gl.STATIC_DRAW)
+  const a = gl.getAttribLocation(pr, 'a'); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0)
+  const cache = {}, u = n => cache[n] ??= gl.getUniformLocation(pr, n)
+  return { gl, u }
+}
+
+/* ---------- The bag ---------- */
+const bag = $('#bag'), B = program(bag, `
+uniform float fill, slosh, drop, pour;
+float rbox(vec2 p, vec2 h, float r){ vec2 q = abs(p)-h+r; return length(max(q,0.))+min(max(q.x,q.y),0.)-r; }
+float seg(vec2 p, vec2 a, vec2 b){ vec2 q=p-a,d=b-a; return length(q-d*clamp(dot(q,d)/dot(d,d),0.,1.)); }
+float shell(vec2 p){ vec2 q = p-vec2(170.,238.); q.x *= 1.+.05*smoothstep(90.,200.,abs(q.y)); return rbox(q, vec2(128.,196.), 34.); }
+float bulge(vec2 p){ float t = clamp(-(shell(p)+13.)/62.,0.,1.); return 52.*sqrt(t*(2.-t)); }
+float skin(vec2 p){ // Creased PVC: folds run in from the corners and hang from the top.
+  float w = noise(vec2(p.x*.055+sin(p.y*.012)*1.6, p.y*.011))*5. + noise(p*vec2(.03,.06)+7.)*2.2 + noise(p*.16)*.35;
+  return bulge(p) + w*smoothstep(0.,-26.,shell(p)); }
+void over(inout vec4 c, vec3 s, float a){ c = vec4(mix(c.rgb, s, a), c.a+a*(1.-c.a)); }
+vec4 tube(vec4 c, vec2 p, float d, float r, float full){ // A clear tube with blood inside.
+  float k = clamp(d/r,-1.,1.); if (d > r+1.) return c;
+  over(c, vec3(.34,.30,.31), .5*smoothstep(r+.7,r-.7,d));
+  over(c, blood(.35+.9*sqrt(max(0.,1.-k*k)),1.), full*smoothstep(r-1.3,r-2.6,d));
+  over(c, vec3(1), .5*smoothstep(1.4,.3,abs(d-r*.45))*step(p.x,1e4)); return c; }
+void main(){
+  vec2 p = vec2(gl_FragCoord.x, res.y*dpr-gl_FragCoord.y)/dpr; vec4 c = vec4(0);
+  // Hook, outlet tube, spare port.
+  over(c, vec3(.45,.43,.44), smoothstep(2.6,1.4,min(seg(p,vec2(170,0),vec2(170,34)), abs(length(p-vec2(170,46))-12.)+step(p.x,164.)*step(46.,p.y)*9.)));
+  c = tube(c, p, seg(p,vec2(170,428),vec2(170,480)), 6.5, 1.);
+  c = tube(c, p, seg(p,vec2(118,428),vec2(118,456)), 7.5, step(.03,fill));
+  float bend = 170.+34.*sin(clamp((p.y-592.)/68.,0.,1.)*2.6); if (p.y > 588.) c = tube(c, p, abs(p.x-bend)*.86, 5., 1.);
+  over(c, vec3(.78,.76,.74), smoothstep(.7,-.7,rbox(p-vec2(118,460),vec2(9.5,6.),2.)));
+  // Drip chamber: one drop a second.
+  vec2 k = p-vec2(170.,532.); float cd = rbox(k, vec2(19.,56.), 12.);
+  if (cd < 1.) { float x = k.x/19.; over(c, vec3(.13,.10,.105), .85*smoothstep(.7,-.7,cd));
+    float s = 556. - 2.*exp(-drop*7.)*cos(k.x*.5-drop*26.)*step(.02,drop);
+    over(c, blood(.3+1.1*sqrt(max(0.,1.-x*x)),1.1), smoothstep(-.7,.7,p.y-s)*smoothstep(-1.,-3.,cd));
+    over(c, vec3(.62,.05,.06), .8*smoothstep(2.2,.4,abs(p.y-s-1.))*smoothstep(-1.,-3.,cd));
+    over(c, vec3(.6,.57,.56), smoothstep(.7,-.7,rbox(p-vec2(170.,486.),vec2(4.5,9.),2.)));
+    float grow = smoothstep(.1,.62,drop), fall = max(0.,drop-.62)/.38; vec2 q = p-vec2(170., 497.+grow*3.5+fall*fall*56.);
+    q.y *= q.y<0. ? mix(.55,.8,fall) : 1.; float dd = length(q)-(1.2+3.6*grow); if (fall < .98) { over(c, blood(.5,1.2), smoothstep(.7,-.7,dd)); over(c, vec3(1), .8*smoothstep(1.3,.5,length(q+vec2(1.3,1.2)))); }
+    over(c, vec3(1), .5*smoothstep(.11,.02,abs(x+.62))*smoothstep(-3.,-8.,cd)+.18*smoothstep(.09,.0,abs(x-.7))*smoothstep(-3.,-8.,cd));
+    over(c, vec3(.75,.72,.72), .6*smoothstep(1.6,.4,abs(cd+.6))); }
+  // The bag.
+  float d = shell(p);
+  if (d < 1.) {
+    float e = .9, h = skin(p), body = bulge(p); vec2 g = vec2(skin(p+vec2(e,0.))-h, skin(p+vec2(0.,e))-h)/e;
+    vec3 n = normalize(vec3(-g,1.)); float thick = body/52., in_ = smoothstep(-12.5,-14.5,d);
+    float slot = rbox(p-vec2(170.,58.),vec2(17.,4.5),4.5);
+    vec3 col = vec3(.17,.14,.145); float a = .55;
+    a = mix(.8, a, in_); col = mix(vec3(.30,.26,.265)*(.85+.3*step(.5,fract((p.x+p.y)*.16))), col, in_); // Welded seam.
+    float dx = (p.x-170.)/128., top = mix(436., 82., fill) + slosh*dx*15. + sin(p.x*.05+time*1.7)*(.7+pour*3.);
+    float wet = smoothstep(-.8,.8,p.y-top)*in_;
+    // Film left on the plastic as the level falls.
+    float film = in_*(1.-wet)*exp(-(top-p.y)/mix(46.,130.,noise(vec2(p.x*.06,3.))))*.75*(1.-fill*.3);
+    col = mix(col, vec3(.40,.015,.025), film); a = mix(a, .85, film);
+    float lit = .62+.55*max(dot(n,normalize(vec3(-.5,-.6,.8))),0.);
+    vec3 b = blood(.12+1.05*thick, lit); b += vec3(.30,.01,.02)*exp(-thick*4.5); // Light through the thin edges.
+    b += vec3(.03,.0,.0)*noise(p*.02+vec2(time*.03,-time*.02));
+    col = mix(col, b, wet); a = mix(a, .985, wet);
+    float lip = smoothstep(5.,0.,abs(p.y-top-3.5))*in_; col = mix(col, vec3(.70,.07,.08), lip*.65*(.4+thick)); // Meniscus.
+    col += studio(n)*mix(.35,.8,smoothstep(.0,.6,1.-n.z))*in_ + vec3(.16)*smoothstep(1.6,.2,abs(d+13.))+vec3(.32)*smoothstep(1.5,.2,abs(d+.8));
+    col = mix(col, vec3(.02), smoothstep(.7,-.7,slot)); a = mix(a, c.a, smoothstep(.7,-.7,slot)*.3);
+    over(c, col, a*smoothstep(.7,-.7,d));
+  }
+  o = vec4(pow(c.rgb, vec3(.9))*c.a, c.a);
+}`)
+const root = $('#donor'), read = el => ({ left: +el.dataset.left, life: +el.dataset.life, refreshed: el.dataset.refreshed.split(' ').filter(Boolean).map(Number) })
+let token = read(root), due = performance.now() + token.left * 1000, asking = false
+let fill = 0, slosh = 0, sloshV = 0, pour = 1, last = 0
+const remain = () => Math.max(0, (due - performance.now()) / 1000)
+// Asks the server for the dashboard again, which refreshes an expired token or ends the session.
+async function transfuse() {
+  asking = true
+  try {
+    const answer = await fetch('/dashboard')
+    if (answer.redirected || !answer.ok) return location.assign('/')
+    const next = read(new DOMParser().parseFromString(await answer.text(), 'text/html').querySelector('#donor')), fresh = next.refreshed.length > token.refreshed.length
+    token = next; due = performance.now() + token.left * 1000; stamp()
+    if (fresh) { pour = 1; sloshV += 2.4; ink(true) }
+  } catch { await new Promise(r => setTimeout(r, 5000)) } // The server is unreachable. Try again shortly.
+  asking = false
+}
+function stepBag(dt) {
+  const left = remain(), s = Math.ceil(left); if (!left && !asking) transfuse()
+  fill += (left / token.life - fill) * Math.min(1, dt * (pour > .05 ? 1.9 : 8)); pour *= Math.exp(-dt * .8)
+  sloshV += (-slosh * 34 - sloshV * 1.5) * dt; slosh = clamp(slosh + sloshV * dt, -1.6, 1.6)
+  $('#left').textContent = `${s / 60 | 0}:${String(s % 60).padStart(2, '0')}`
+}
+function drawBag(t) {
+  const { gl, u } = B, d = Math.min(devicePixelRatio || 1, 2); if (bag.width !== 340 * d) { bag.width = 340 * d; bag.height = 660 * d }
+  gl.viewport(0, 0, bag.width, bag.height); gl.uniform2f(u('res'), 340, 660); gl.uniform1f(u('dpr'), d); gl.uniform1f(u('time'), t)
+  gl.uniform1f(u('fill'), clamp(fill, 0, 1)); gl.uniform1f(u('slosh'), slosh); gl.uniform1f(u('pour'), pour)
+  gl.uniform1f(u('drop'), still ? .4 : 1 - remain() % 1); gl.drawArrays(gl.TRIANGLES, 0, 3)
+}
+const stamp = () => { $('#exp').textContent = new Date(Date.now() + remain() * 1000).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }).replace(',', '').toUpperCase() }
+// Five slots a card. A sixth transfusion starts a new one.
+function ink(thump) {
+  const n = token.refreshed.length, on = n && (n - 1) % 5 + 1, card = token.refreshed.slice(n - on)
+  $('#tx').textContent = `${n} transfusion${n === 1 ? '' : 's'}`
+  $('#slots').innerHTML = [0, 1, 2, 3, 4].map(i => `<div class="slot">${i < on ? inked(card[i], thump && i === on - 1) : i + 1}</div>`).join('')
+}
+const inked = (at, thump) => `<svg class="${thump ? 'thump' : ''}" viewBox="-50 -50 100 100" style="rotate:${at * 37 % 44 - 22}deg"><g filter="url(#worn)" fill="none" stroke="#b3152c" stroke-width="3.5"><circle r="44"/><circle r="38" stroke-width="1.2"/><path d="M-36-12H36M-36 12H36" stroke-width="1.5"/><g fill="#b3152c" stroke="none" text-anchor="middle" font-family="Arial Narrow,Arial" font-weight="700"><text y="5" font-size="14">${new Date(at * 1000).toLocaleTimeString('en-GB')}</text><text y="-18" font-size="11">TOKEN</text><text y="26" font-size="10">REFRESHED</text></g></g></svg>`
+ink()
+// The barcode is drawn from the session ID, so every session gets its own.
+{ const id = $('#sid').textContent; let x = 0, out = '', s = 7; while (x < 160) { s = (s * 31 + id.charCodeAt(x % id.length)) % 9973; const b = 1 + s % 3, g = 1 + (s >> 3) % 3; out += `<rect x="${x}" width="${b}" height="24"/>`; x += b + g } $('#bars').innerHTML = out; $('#din').textContent = id.slice(8, 24) }
+
+let mx = null; $('.rig').onpointermove = e => { if (mx !== null) sloshV += clamp(e.clientX - mx, -30, 30) * .02; mx = e.clientX }; $('.rig').onpointerleave = () => { mx = null }
+function frame(ms) {
+  const t = ms / 1000, dt = Math.min(.25, t - last); last = t
+  stepBag(dt); if (B) drawBag(still ? 0 : t)
+  requestAnimationFrame(frame)
+}
+stamp(); requestAnimationFrame(frame)
+"###

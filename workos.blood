@@ -27,9 +27,10 @@ priv struct SignIn { user: User, access_token: str, refresh_token: str }
 @derive(Eq, Show)
 pub struct Refused { pub why: str }
 
-/// What this app reads from the access token: the AuthKit session ID and the expiry, in Unix seconds.
+/// What this app reads from the access token: the user ID, the AuthKit session ID, and when it was
+/// issued and expires, in Unix seconds.
 @derive(std.Json)
-pub struct Claims { pub sid: str, pub exp: i64 }
+pub struct Claims { pub sub: str, pub sid: str, pub iat: i64, pub exp: i64 }
 
 @derive(std.Json)
 priv struct CodeGrant { client_id: str, client_secret: str, grant_type: str, code: str }
@@ -105,9 +106,9 @@ priv fn authenticate<G: std.Json, A: std.Json>(grant: G) -> A needs { http.Clien
 priv fn session_of(move email: str, move tokens: Tokens) -> Session fails { Refused } {
     let claims = try { Claims.read(tokens.access_token)? } catch {
         std.Malformed { .. } => fail Refused { why: "the access token isn't a JWT" }
-        std.json.Bad { .. } => fail Refused { why: "the access token has no sid or exp claim" }
+        std.json.Bad { .. } => fail Refused { why: "the access token has no sub, sid, iat or exp claim" }
     }
-    Session { email, tokens, claims }
+    Session { email, tokens, claims, refreshed: [] }
 }
 
 /// Ends the AuthKit session, then sends the browser to the default sign-out URI set in WorkOS.

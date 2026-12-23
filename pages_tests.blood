@@ -1,0 +1,30 @@
+/// What the dashboard's script relies on: the token's times and one entry per refresh.
+namespace authkit
+
+test "the bag gets the token's times and the donor card gets a stamp per refresh" {
+    provide { Offline, http.Client.Stub(.empty()), Web(test_workos()) } {
+        http.ClientStubCtrl.on_post(AUTHENTICATE, 200, authenticated(600, "refresh_2"))
+        save_session(300)
+        std.sys.Clock.Test.advance(std.time.seconds(60))
+        assert body(http.call(.Get, "/dashboard", SIGNED_IN)).contains("data-left=\"240\" data-life=\"300\" data-refreshed=\"\"")
+
+        std.sys.Clock.Test.advance(std.time.seconds(250))
+        assert body(http.call(.Get, "/dashboard", SIGNED_IN)).contains("data-left=\"290\" data-life=\"300\" data-refreshed=\"310 \"")
+
+        std.sys.Clock.Test.advance(std.time.seconds(300))
+        assert body(http.call(.Get, "/dashboard", SIGNED_IN)).contains("data-refreshed=\"310 610 \"")
+    }
+}
+
+test "an email can't add markup to a page" {
+    provide { Offline, http.Client.Stub(.empty()), Web(test_workos()) } {
+        Sessions.save("abc", Session {
+            email: "<b>ada</b>@lovelace.dev"
+            tokens: Tokens { access_token: token(300), refresh_token: "refresh_1" }
+            claims: Claims { sub: "user_1", sid: "session_1", iat: 0, exp: 300 }
+            refreshed: []
+        })
+        assert !body(http.call(.Get, "/", SIGNED_IN)).contains("<b>ada")
+        assert !body(http.call(.Get, "/dashboard", SIGNED_IN)).contains("<b>ada")
+    }
+}

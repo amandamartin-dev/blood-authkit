@@ -33,10 +33,8 @@ pub layer Web(move workos: WorkOS): http.App needs { http.Client, Sessions, std.
 }
 
 priv fn home(req: http.Request) -> http.Response needs { Sessions } {
-    match current(req) {
-        .Some((_, session)) => page("Home", session.email, true)
-        .None => page("Home", "", false)
-    }
+    let session: Option<Session> = match current(req) { .Some((_, s)) => .Some(s), .None => .None }
+    home_page(session)
 }
 
 /// Sends the browser to AuthKit, remembering a random `state` for the callback to check.
@@ -74,7 +72,9 @@ priv fn callback(workos: WorkOS, req: http.Request) -> http.Response
 priv fn dashboard(workos: WorkOS, req: http.Request) -> http.Response
     needs { http.Client, Sessions, std.sys.Clock, std.sys.Stdio } {
     let .Some((id, session)) = current(req) else { return redirect("/login") }
-    if session.claims.exp <= std.time.wall_ns() / 1_000_000_000 {
+    let now = std.time.wall_ns() / 1_000_000_000
+    if session.claims.exp <= now {
+        let refreshed = session.refreshed.clone()
         session = try { workos.refresh(session)? } catch {
             // The AuthKit session has ended, so this one ends too.
             Refused { why } => {
@@ -83,9 +83,11 @@ priv fn dashboard(workos: WorkOS, req: http.Request) -> http.Response
                 return set_cookie(workos, redirect("/"), SESSION, "", .Some(0))
             }
         }
+        refreshed.push(now)
+        session.refreshed = refreshed
         Sessions.save(id, session.clone())
     }
-    page("Dashboard", session.email, true)
+    dashboard_page(session, now)
 }
 
 /// Ends the local session, then AuthKit's. `SameSite=Lax` keeps other sites from posting here
@@ -127,20 +129,4 @@ priv fn set_cookie(workos: WorkOS, move answer: http.Response, name: str, value:
 
 priv fn redirect(to: str) -> http.Response {
     http.Response.empty(303).with_header("Location", to)
-}
-
-priv fn page(title: str, email: str, signed_in: bool) -> http.Response {
-    let b = http.HtmlBuf.new()
-    b.raw("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">")
-    b.raw("<style>body{font:18px/1.5 system-ui;max-width:32rem;margin:15vh auto;padding:0 1rem}</style>")
-    b.elem("title", [], "$title - AuthKit for Blood")
-    b.elem("h1", [], title)
-    if signed_in {
-        b.elem("p", [], "Signed in as $email")
-        b.raw("<p><a href=\"/\">Home</a> · <a href=\"/dashboard\">Dashboard</a></p>")
-        b.raw("<form method=\"post\" action=\"/logout\"><button>Log out</button></form>")
-    } else {
-        b.raw("<p><a href=\"/login\">Log in</a> or <a href=\"/register\">create an account</a></p>")
-    }
-    http.Response.html(200, b.finish())
 }

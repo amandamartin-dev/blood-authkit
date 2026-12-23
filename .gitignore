@@ -1,3 +1,5 @@
 .blood/
 .env
 /blood-authkit
+e2e/node_modules/
+e2e/workos-env.json

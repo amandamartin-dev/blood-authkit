@@ -58,7 +58,7 @@ The unmodified app passed that whole run on macOS 27.2.1 on Apple silicon (M5), 
 
 - `pkg/jwt` signs and verifies HS256/384/512 and EdDSA. Its README lists RSA, ECDSA and JWKS fetching as out of scope. AuthKit signs access tokens with RS256.
 - `pkg/tls` already has `rsa_pkcs1_verify` for certificates, but `pkg/jwt` doesn't use it.
-- Workaround: `Claims.read` decodes `sid` and `exp` without checking the signature. That's only safe because the token comes straight from WorkOS over TLS and stays on the server. An API that accepts AuthKit tokens from a browser can't be written this way.
+- Workaround: `Claims.read` decodes `sub`, `sid`, `iat` and `exp` without checking the signature. That's only safe because the token comes straight from WorkOS over TLS and stays on the server. An API that accepts AuthKit tokens from a browser can't be written this way.
 - Ask: RS256 verification in `pkg/jwt`, then a JWKS helper. Most hosted login providers need both.
 
 ### 2. TLS and cryptography are unaudited
@@ -121,7 +121,7 @@ I expected to write these by hand and didn't have to:
 ## What worked well
 
 - **Tests replace the network by type.** `Web` declares that it needs `http.Client`, `Clock` and `Random`, so a test can't reach the network by accident. `provide { Offline, http.Client.Stub(…) }` is the whole setup.
-- **Expiry tests don't sleep.** `Clock.Test` moves time forward, so refresh is tested in milliseconds. All 13 tests run in about a second, compile included.
+- **Expiry tests don't sleep.** `Clock.Test` moves time forward, so refresh is tested in milliseconds. All 16 tests run in about a second, compile included.
 - **Compiler errors named the fix.** The app took five compile errors, and each message pointed at the right change.
 - **`blood lint` found a real problem.** `silent_catch` flagged that failed sign-ins and refreshes weren't logged anywhere.
-- **It's small.** The app is about 320 lines, and the WorkOS part is 126 of them.
+- **It's small.** Without the pages, the app is about 310 lines, and the WorkOS part is 127 of them. The pages are another 290, nearly all of it the blood bag.
