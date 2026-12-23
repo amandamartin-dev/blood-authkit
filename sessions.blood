@@ -1,0 +1,29 @@
+/// Signed-in sessions, kept in memory. The browser only holds a random ID.
+namespace authkit
+
+pub struct Session {
+    pub email: str
+    pub tokens: Tokens
+    pub claims: Claims
+}
+
+pub service Sessions {
+    fn find(id: str) -> Option<Session>
+    fn save(id: str, move session: Session)
+    fn remove(id: str)
+}
+
+pub layer Sessions.Memory: Sessions {
+    let sessions: std.sync.Shared<std.sync.Mutex<Map<str, Session>>> =
+        std.sync.Shared.new_mutex<Map<str, Session>>(Map.new())
+
+    fn find(id: str) -> Option<Session> {
+        std.sync.Shared.with_mutex(sessions, { mut all => all.get_cloned(id) })
+    }
+    fn save(id: str, move session: Session) {
+        std.sync.Shared.with_mutex(sessions, { mut all => all.insert(id.clone(), move session) })
+    }
+    fn remove(id: str) {
+        std.sync.Shared.with_mutex(sessions, { mut all => { let _ = all.remove(id) } })
+    }
+}
