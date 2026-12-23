@@ -1,0 +1,146 @@
+/// The web app: public home page, AuthKit login, a protected dashboard and logout.
+namespace authkit
+
+priv const SESSION: str = "authkit_session"
+priv const STATE: str = "authkit_state"
+
+pub layer Web(move workos: WorkOS): http.App needs { http.Client, Sessions, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 0)?
+        b.add(.Get, "/login", 1)?
+        b.add(.Get, "/register", 2)?
+        b.add(.Get, "/callback", 3)?
+        b.add(.Get, "/dashboard", 4)?
+        b.add(.Post, "/logout", 5)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        let answer = try {
+            match req.route_id {
+                0 => home(req)
+                1 => login(workos, false)?
+                2 => login(workos, true)?
+                3 => callback(workos, req)?
+                4 => dashboard(workos, req)
+                _ => logout(workos, req)
+            }
+        } catch {
+            std.os.Errno { .. } => http.Response.text(500, "No randomness available.\n")
+        }
+        answer.with_header("Cache-Control", "no-store")
+    }
+}
+
+priv fn home(req: http.Request) -> http.Response needs { Sessions } {
+    match current(req) {
+        .Some((_, session)) => page("Home", session.email, true)
+        .None => page("Home", "", false)
+    }
+}
+
+/// Sends the browser to AuthKit, remembering a random `state` for the callback to check.
+priv fn login(workos: WorkOS, sign_up: bool) -> http.Response needs { std.sys.Random } fails { std.os.Errno } {
+    let state = random_id()?
+    let answer = redirect(workos.authorize_url(state, sign_up))
+    set_cookie(workos, move answer, STATE, state, .Some(600))
+}
+
+priv fn callback(workos: WorkOS, req: http.Request) -> http.Response
+    needs { http.Client, Sessions, std.sys.Random, std.sys.Stdio }
+    fails { std.os.Errno } {
+    let state = query(req, "state")
+    let expected = cookie(req, STATE)
+    if state.is_empty() || !std.crypto.ct_eq(state, expected) {
+        return http.Response.text(400, "That login link has expired. Go back and try again.\n")
+    }
+    // AuthKit sends `error` instead of `code` when someone cancels.
+    let code = query(req, "code")
+    if code.is_empty() { return set_cookie(workos, redirect("/"), STATE, "", .Some(0)) }
+
+    let session = try { workos.exchange(code)? } catch {
+        Refused { why } => {
+            std.sys.Stdio.eprintln("Sign-in failed: $why")
+            return http.Response.text(502, "WorkOS couldn't sign you in. Go back and try again.\n")
+        }
+    }
+    if current(req) is .Some((old, _)) { Sessions.remove(old) }
+    let id = random_id()?
+    Sessions.save(id, move session)
+    let answer = set_cookie(workos, redirect("/dashboard"), SESSION, id, .None)
+    set_cookie(workos, move answer, STATE, "", .Some(0))
+}
+
+priv fn dashboard(workos: WorkOS, req: http.Request) -> http.Response
+    needs { http.Client, Sessions, std.sys.Clock, std.sys.Stdio } {
+    let .Some((id, session)) = current(req) else { return redirect("/login") }
+    if session.claims.exp <= std.time.wall_ns() / 1_000_000_000 {
+        session = try { workos.refresh(session)? } catch {
+            // The AuthKit session has ended, so this one ends too.
+            Refused { why } => {
+                std.sys.Stdio.eprintln("Logged out, the refresh failed: $why")
+                Sessions.remove(id)
+                return set_cookie(workos, redirect("/"), SESSION, "", .Some(0))
+            }
+        }
+        Sessions.save(id, session.clone())
+    }
+    page("Dashboard", session.email, true)
+}
+
+/// Ends the local session, then AuthKit's. `SameSite=Lax` keeps other sites from posting here
+/// with the session cookie.
+priv fn logout(workos: WorkOS, req: http.Request) -> http.Response needs { Sessions } {
+    let .Some((id, session)) = current(req) else { return redirect("/") }
+    Sessions.remove(id)
+    set_cookie(workos, redirect(logout_url(session.claims.sid)), SESSION, "", .Some(0))
+}
+
+/// The signed-in session and its ID.
+priv fn current(req: http.Request) -> Option<(str, Session)> needs { Sessions } {
+    let id = cookie(req, SESSION)
+    let session = Sessions.find(id)?
+    .Some((id, session))
+}
+
+priv fn random_id() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    std.enc.hex_str(std.sys.Random.bytes(32)?)
+}
+
+priv fn cookie(req: http.Request, name: str) -> str {
+    http.Cookie.get(req.header("Cookie") ?? "", name) ?? ""
+}
+
+priv fn query(req: http.Request, name: str) -> str {
+    std.url.query_param(std.bytes.to_str(req.query()) ?? "", name) ?? ""
+}
+
+/// `max_age` 0 deletes the cookie. Cookies are `HttpOnly` and `SameSite=Lax`, and `Secure`
+/// whenever the app is served over HTTPS.
+priv fn set_cookie(workos: WorkOS, move answer: http.Response, name: str, value: str, max_age: Option<u64>) -> http.Response {
+    let options = http.CookieOptions { secure: workos.redirect_url.starts_with("https://"), max_age }
+    match http.Cookie.format(name, value, options) {
+        .Some(line) => answer.with_added_header("Set-Cookie", line)
+        .None => answer
+    }
+}
+
+priv fn redirect(to: str) -> http.Response {
+    http.Response.empty(303).with_header("Location", to)
+}
+
+priv fn page(title: str, email: str, signed_in: bool) -> http.Response {
+    let b = http.HtmlBuf.new()
+    b.raw("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">")
+    b.raw("<style>body{font:18px/1.5 system-ui;max-width:32rem;margin:15vh auto;padding:0 1rem}</style>")
+    b.elem("title", [], "$title - AuthKit for Blood")
+    b.elem("h1", [], title)
+    if signed_in {
+        b.elem("p", [], "Signed in as $email")
+        b.raw("<p><a href=\"/\">Home</a> · <a href=\"/dashboard\">Dashboard</a></p>")
+        b.raw("<form method=\"post\" action=\"/logout\"><button>Log out</button></form>")
+    } else {
+        b.raw("<p><a href=\"/login\">Log in</a> or <a href=\"/register\">create an account</a></p>")
+    }
+    http.Response.html(200, b.finish())
+}
