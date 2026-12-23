@@ -110,7 +110,7 @@ priv fn session_of(move email: str, move tokens: Tokens) -> Session fails { Refu
     Session { email, tokens, claims }
 }
 
-/// Ends the AuthKit session, then sends the browser to the app homepage URL set in WorkOS.
+/// Ends the AuthKit session, then sends the browser to the default sign-out URI set in WorkOS.
 pub fn logout_url(sid: str) -> str {
     url("/user_management/sessions/logout", [("session_id", sid.clone())])
 }
