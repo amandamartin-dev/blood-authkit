@@ -3,3 +3,4 @@
 /blood-authkit
 e2e/node_modules/
 e2e/workos-env.json
+scripts/node_modules/

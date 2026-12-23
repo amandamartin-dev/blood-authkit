@@ -1,4 +1,4 @@
-// Node 22+, no npm dependencies. WorkOS CLI output contains credentials.
+// Node 22+. WorkOS CLI output contains credentials.
 import {spawnSync} from 'node:child_process'
 import {lstatSync, readFileSync, writeFileSync, mkdtempSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
@@ -118,6 +118,9 @@ async function main(flags) {
   command('git',['check-ignore','-q','--','.env'],'env_must_be_ignored_and_untracked')
   const existing = flags.includes('--existing')
   const saved = lstatSync('.env',{throwIfNoEntry:false}) ? credentials(existing) : null
+  if (verify || flags.includes('--run')) {
+    command('npm',['ci','--prefix','scripts','--ignore-scripts','--no-audit','--no-fund'],'verifier_install_failed')
+  }
   if (verify) {
     command('npm',['install','--prefix','e2e','--no-save','--no-package-lock','playwright@1.62.1'],'playwright_install_failed')
     if (!process.env.BROWSER_CHANNEL)
@@ -136,7 +139,7 @@ async function main(flags) {
   output({ok:true,checks:'passed',environment:existing?'existing':'temporary',configured:true,
     url:origin, next:flags.includes('--run')?'starting':'./setup.sh '+(existing?'--existing ':'')+'--run'})
   if (flags.includes('--run')) {
-    const proc = spawnSync('blood',['run'],{env:{...cleanEnv,...env},stdio:'inherit'})
+    const proc = spawnSync('blood',['run'],{env:{...cleanEnv,...env,AUTHKIT_NODE:process.execPath},stdio:'inherit'})
     process.exitCode = proc.status ?? 1
   }
 }

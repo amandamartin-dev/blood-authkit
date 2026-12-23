@@ -21,7 +21,7 @@ async function main() {
   }
   const busy = await new Promise(r => { const s = net.connect(8000, '127.0.0.1'); s.on('connect', () => { s.destroy(); r(true) }); s.on('error', () => r(false)) })
   if (busy) throw new Error('Port 8000 is in use. Free it and run this again.')
-  const app = spawn('blood', ['run'], { cwd: REPO, detached: true, env: { ...process.env, WORKOS_CLIENT_ID: id, WORKOS_API_KEY: key, WORKOS_REDIRECT_URL: `${APP}/callback` } })
+  const app = spawn('blood', ['run'], { cwd: REPO, detached: true, env: { ...process.env, AUTHKIT_NODE:process.execPath, WORKOS_CLIENT_ID: id, WORKOS_API_KEY: key, WORKOS_REDIRECT_URL: `${APP}/callback` } })
   app.on('error', e => { log += e.message })
   for (const s of [app.stdout, app.stderr]) s.on('data', d => { log += d })
   const stop = () => { if (app.pid && app.exitCode === null) try { process.kill(-app.pid) } catch {} }
@@ -41,7 +41,24 @@ async function main() {
   const why = () => log.includes('Sign-in failed') ? 'code exchange failed' : ''
   try {
     let [c, p] = await open()
+    let challenge, state
+    p.on('request', request => {
+      const url = new URL(request.url())
+      if (url.origin === 'https://api.workos.com' && url.pathname === '/user_management/authorize') {
+        const q = url.searchParams
+        if (q.get('code_challenge_method') === 'S256' && !q.has('code_verifier') && !q.has('client_secret')) {
+          challenge = q.get('code_challenge')
+          state = q.get('state')
+        }
+      }
+    })
     await p.goto(APP); await p.click('text=sign up')
+    const transaction = (await c.cookies(APP)).find(cookie => cookie.name === 'authkit_state')
+    const [expected, verifier] = (transaction?.value ?? '').split('.')
+    if (!check('signup binds state and S256 PKCE to the HttpOnly cookie',
+      transaction?.httpOnly && transaction.sameSite === 'Lax' && state === expected &&
+      verifier?.length === 64 && verifier !== state &&
+      crypto.createHash('sha256').update(verifier).digest('base64url') === challenge)) return
     await fill(p, 'email', email); await fill(p, 'password', password)
     await p.waitForURL('**/email-verification**')
     // WorkOS never sends mail to .test addresses, so the code comes from the API.
@@ -54,7 +71,7 @@ async function main() {
     if (!check('sign-up reaches the dashboard: Blood exchanged the code with WorkOS', await onDashboard(p), why())) return
     check('the donor card shows the WorkOS user and session', /^user_/.test(await p.innerText('#uid')) && /^session_/.test(await p.innerText('#sid')))
     const cookies = await c.cookies(APP)
-    check('the browser only holds a random session ID', cookies.length === 1 && /^[0-9a-f]{64}$/.test(cookies[0].value) && cookies[0].httpOnly)
+    check('the browser only holds a random session ID', cookies.length === 1 && /^[0-9a-f]{64}$/.test(cookies[0].value) && cookies[0].httpOnly && cookies[0].sameSite === 'Lax')
     await p.getByRole('button', { name: 'Refresh now' }).click()
     await p.locator('.slot svg').first().waitFor()
     check('refresh now stamps the card once', await p.locator('.slot svg').count() === 1)

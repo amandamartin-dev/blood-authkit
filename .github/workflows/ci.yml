@@ -17,6 +17,7 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
+      - run: npm ci --prefix scripts --ignore-scripts
       - run: node --test scripts/*.test.mjs
       # Keep this version in step with `toolchain` in package.blood.
       - name: Install Blood

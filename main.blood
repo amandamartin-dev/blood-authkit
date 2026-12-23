@@ -5,13 +5,14 @@ pub fn main() -> u8 {
     provide { http.Client.Host } {
         try {
             let workos = WorkOS.from_env()?
-            provide { Sessions.Memory, Web(move workos) } {
+            let node = std.sys.Env.var_non_empty("AUTHKIT_NODE") ?? fail MissingEnv { name: "AUTHKIT_NODE" }
+            provide { Sessions.Memory, AccessTokens.Jose(move node), Web(move workos) } {
                 std.sys.Stdio.eprintln("Listening on http://localhost:8000")
                 http.serve(8000)?
             }
             0
         } catch {
-            MissingEnv { name } => { std.sys.Stdio.eprintln("Set $name. See .env.example."); 1 }
+            MissingEnv { name } => { std.sys.Stdio.eprintln("Missing $name. Start the demo with ./setup.sh --run."); 1 }
             std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("Couldn't serve on port 8000: $kind $path"); 1 }
             e => { std.sys.Stdio.eprintln("$e"); 1 }
         }

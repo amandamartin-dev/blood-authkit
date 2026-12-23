@@ -1,0 +1,38 @@
+/// Only the live layer can turn an AuthKit token into trusted session claims.
+/// The offline tests supply a separate layer with deterministic fixtures.
+namespace authkit
+
+pub service AccessTokens {
+    fn verify(token: str, client_id: str) -> Claims fails { Refused }
+}
+
+pub layer AccessTokens.Jose(move node: str): AccessTokens needs { std.sys.Process } {
+    fn verify(token: str, client_id: str) -> Claims fails { Refused } {
+        let output = try {
+            verify_in_child(node, client_id, token)?
+        } catch {
+            e => fail Refused { why: "token verifier unavailable" }
+        }
+        if !(output.status is std.sys.Exit.Code { code: 0 }) || output.timed_out {
+            fail Refused { why: "access token verification failed" }
+        }
+        try { std.json.decode<Claims>(output.stdout)? } catch {
+            e => fail Refused { why: "invalid verifier output" }
+        }
+    }
+}
+
+/// No shell, inherited credentials, temporary token files or listening socket.
+priv fn verify_in_child(node: str, client_id: str, token: str) -> std.sys.Output
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(node)
+    std.sys.arg(mut cmd, "scripts/verify-token.mjs")
+    std.sys.arg(mut cmd, client_id)
+    cmd.env = .Some(Vec.new<str>())
+    std.sys.timeout(mut cmd, 12_000_000_000)
+    let child = std.sys.spawn_stdin(cmd)?
+    try { child.write_all(token)? } catch {
+        err => { child.abort(); fail err }
+    }
+    child.close()?
+}

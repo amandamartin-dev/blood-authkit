@@ -36,7 +36,7 @@ priv struct OAuthError { error: str }
 pub struct Claims { pub sub: str, pub sid: str, pub iat: i64, pub exp: i64 }
 
 @derive(std.Json)
-priv struct CodeGrant { client_id: str, client_secret: str, grant_type: str, code: str }
+priv struct CodeGrant { client_id: str, client_secret: str, grant_type: str, code: str, code_verifier: str }
 
 @derive(std.Json)
 priv struct RefreshGrant { client_id: str, client_secret: str, grant_type: str, refresh_token: str }
@@ -53,14 +53,21 @@ priv fn required(name: str) -> str needs { std.sys.Env } fails { MissingEnv } {
     std.sys.Env.var_non_empty(name) ?? fail MissingEnv { name: name.clone() }
 }
 
-/// AuthKit's hosted page. `sign_up` opens it on the sign-up screen.
-pub fn WorkOS.authorize_url(w: WorkOS, state: str, sign_up: bool) -> str {
+priv fn pkce_challenge(verifier: str) -> str {
+    let digest = std.crypto.sha256(verifier)
+    std.enc.base64_str(digest, .UrlNoPad)
+}
+
+/// Build the hosted login or signup URL with a per-request S256 challenge.
+pub fn WorkOS.authorize_url(w: WorkOS, state: str, verifier: str, sign_up: bool) -> str {
     let query: Vec<(str, str)> = [
         ("response_type", "code"),
         ("client_id", w.client_id.clone()),
         ("redirect_uri", w.redirect_url.clone()),
         ("provider", "authkit"),
         ("state", state.clone()),
+        ("code_challenge", pkce_challenge(verifier)),
+        ("code_challenge_method", "S256"),
     ]
     if sign_up { query.push(("screen_hint", "sign-up")) }
     url("/user_management/authorize", query)
@@ -76,27 +83,30 @@ priv fn url(path: str, query: Vec<(str, str)>) -> str {
 }
 
 /// Trades the callback's code for a session.
-pub fn WorkOS.exchange(w: WorkOS, code: str) -> Session needs { http.Client, std.sys.Clock } fails { Refused } {
+pub fn WorkOS.exchange(w: WorkOS, code: str, verifier: str) -> Session needs { http.Client, AccessTokens, std.sys.Clock } fails { Refused } {
     let answer = authenticate<CodeGrant, SignIn>(CodeGrant {
         client_id: w.client_id.clone()
         client_secret: w.api_key.clone()
         grant_type: "authorization_code"
         code: code.clone()
+        code_verifier: verifier.clone()
     })?
     let SignIn { user, access_token, refresh_token } = answer
-    session_of(user.email, Tokens { access_token, refresh_token })?
+    session_of(w.client_id, user.id, user.email, Tokens { access_token, refresh_token })?
 }
 
 /// `session` with new tokens. Fails once the AuthKit session has ended, for example when it's
 /// revoked in the dashboard.
-pub fn WorkOS.refresh(w: WorkOS, session: Session) -> Session needs { http.Client, std.sys.Clock } fails { Refused } {
+pub fn WorkOS.refresh(w: WorkOS, session: Session) -> Session needs { http.Client, AccessTokens, std.sys.Clock } fails { Refused } {
     let tokens = authenticate<RefreshGrant, Tokens>(RefreshGrant {
         client_id: w.client_id.clone()
         client_secret: w.api_key.clone()
         grant_type: "refresh_token"
         refresh_token: session.refresh_token.clone()
     }, true)?
-    session_of(session.email.clone(), move tokens)?
+    let next = session_of(w.client_id, session.claims.sub, session.email.clone(), move tokens)?
+    if next.claims.sid != session.claims.sid { fail Refused { why: "session mismatch" } }
+    next
 }
 
 /// Only refresh can be retried. A callback code can be redeemed once.
@@ -126,10 +136,15 @@ priv fn authenticate<G: std.Json, A: std.Json>(grant: G, refresh: bool = false) 
     }
 }
 
-priv fn session_of(move email: str, move tokens: Tokens) -> Session fails { Refused } {
-    let claims = try { Claims.decode_unverified(tokens.access_token)? } catch {
-        std.Malformed { .. } => fail Refused { why: "the access token isn't a JWT" }
-        std.json.Bad { .. } => fail Refused { why: "the access token has no sub, sid, iat or exp claim" }
+/// Verify every new token before saving any data. The browser only holds a random ID.
+priv fn session_of(client_id: str, subject: str, move email: str, move tokens: Tokens) -> Session
+    needs { AccessTokens, std.sys.Clock } fails { Refused } {
+    let claims = AccessTokens.verify(tokens.access_token, client_id)?
+    if claims.sub != subject || claims.sid.is_empty() || tokens.refresh_token.is_empty() {
+        fail Refused { why: "invalid session identity" }
+    }
+    if claims.exp <= std.time.wall_ns() / 1_000_000_000 || claims.exp <= claims.iat {
+        fail Refused { why: "invalid token lifetime" }
     }
     Session { email, refresh_token: tokens.refresh_token.clone(), claims, refreshed: [] }
 }
@@ -137,13 +152,4 @@ priv fn session_of(move email: str, move tokens: Tokens) -> Session fails { Refu
 /// Ends the AuthKit session, then sends the browser to the default sign-out URI set in WorkOS.
 pub fn logout_url(sid: str) -> str {
     url("/user_management/sessions/logout", [("session_id", sid.clone())])
-}
-
-/// Demo only. Decode the direct HTTPS response, then discard the access token.
-/// This does not verify a signature or issuer. Never accept a token from a caller here.
-priv fn Claims.decode_unverified(access_token: str) -> Claims fails { std.Malformed, std.json.Bad } {
-    let parts = access_token.split(".")
-    if parts.len() != 3 { fail std.Malformed { at: 0 } }
-    let payload = std.enc.base64_decode_vec(parts[1], .UrlNoPad)?
-    std.json.decode<Claims>(std.text.from_utf8(payload)?)?
 }
