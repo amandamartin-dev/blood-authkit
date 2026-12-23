@@ -58,7 +58,7 @@ The unmodified app passed that whole run on macOS 27.2.1 on Apple silicon (M5), 
 
 - `pkg/jwt` signs and verifies HS256/384/512 and EdDSA. Its README lists RSA, ECDSA and JWKS fetching as out of scope. AuthKit signs access tokens with RS256.
 - `pkg/tls` already has `rsa_pkcs1_verify` for certificates, but `pkg/jwt` doesn't use it.
-- Workaround: `Claims.read` decodes `sub`, `sid`, `iat` and `exp` without checking the signature. That's only safe because the token comes straight from WorkOS over TLS and stays on the server. An API that accepts AuthKit tokens from a browser can't be written this way.
+- Workaround: the demo helper (now `Claims.decode_unverified`) decodes `sub`, `sid`, `iat` and `exp` without checking the signature. That's only safe because the token comes straight from WorkOS over TLS and stays on the server. An API that accepts AuthKit tokens from a browser can't be written this way.
 - Ask: RS256 verification in `pkg/jwt`, then a JWKS helper. Most hosted login providers need both.
 
 ### 2. TLS and cryptography are unaudited

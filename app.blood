@@ -12,6 +12,7 @@ pub layer Web(move workos: WorkOS): http.App needs { http.Client, Sessions, std.
         b.add(.Get, "/callback", 3)?
         b.add(.Get, "/dashboard", 4)?
         b.add(.Post, "/logout", 5)?
+        b.add(.Post, "/refresh", 6)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -22,10 +23,13 @@ pub layer Web(move workos: WorkOS): http.App needs { http.Client, Sessions, std.
                 1 => login(workos, false)?
                 2 => login(workos, true)?
                 3 => callback(workos, req)?
-                4 => dashboard(workos, req)
-                _ => logout(workos, req)
+                4 => dashboard(workos, req)?
+                5 => logout(workos, req)
+                6 => refresh_now(workos, req)?
+                _ => http.Response.text(404, "Not found")
             }
         } catch {
+            Blocked { response } => response
             std.os.Errno { .. } => http.Response.text(500, "No randomness available.\n")
         }
         answer.with_header("Cache-Control", "no-store")
@@ -45,7 +49,7 @@ priv fn login(workos: WorkOS, sign_up: bool) -> http.Response needs { std.sys.Ra
 }
 
 priv fn callback(workos: WorkOS, req: http.Request) -> http.Response
-    needs { http.Client, Sessions, std.sys.Random, std.sys.Stdio }
+    needs { http.Client, Sessions, std.sys.Random, std.sys.Stdio, std.sys.Clock }
     fails { std.os.Errno } {
     let state = query(req, "state")
     let expected = cookie(req, STATE)
@@ -57,7 +61,7 @@ priv fn callback(workos: WorkOS, req: http.Request) -> http.Response
     if code.is_empty() { return set_cookie(workos, redirect("/"), STATE, "", .Some(0)) }
 
     let session = try { workos.exchange(code)? } catch {
-        Refused { why } => {
+        Refused { why, .. } => {
             std.sys.Stdio.eprintln("Sign-in failed: $why")
             return http.Response.text(502, "WorkOS couldn't sign you in. Go back and try again.\n")
         }
@@ -69,25 +73,44 @@ priv fn callback(workos: WorkOS, req: http.Request) -> http.Response
     set_cookie(workos, move answer, STATE, "", .Some(0))
 }
 
-priv fn dashboard(workos: WorkOS, req: http.Request) -> http.Response
-    needs { http.Client, Sessions, std.sys.Clock, std.sys.Stdio } {
-    let .Some((id, session)) = current(req) else { return redirect("/login") }
+priv struct Blocked { response: http.Response }
+
+/// Use this guard at the start of any protected route. A temporary failure must
+/// neither authorize an expired session nor discard a usable refresh token.
+priv fn require_session(workos: WorkOS, req: http.Request, force: bool = false) -> Session
+    needs { http.Client, Sessions, std.sys.Clock, std.sys.Stdio } fails { Blocked } {
+    let .Some((id, session)) = current(req) else { fail Blocked { response: redirect("/login") } }
     let now = std.time.wall_ns() / 1_000_000_000
-    if session.claims.exp <= now {
-        let refreshed = session.refreshed.clone()
-        session = try { workos.refresh(session)? } catch {
-            // The AuthKit session has ended, so this one ends too.
-            Refused { why } => {
-                std.sys.Stdio.eprintln("Logged out, the refresh failed: $why")
+    if !force && session.claims.exp > now { return session }
+    let next = try { workos.refresh(session)? } catch {
+        Refused { why, ended } => {
+            std.sys.Stdio.eprintln("Session refresh failed: $why")
+            if ended {
                 Sessions.remove(id)
-                return set_cookie(workos, redirect("/"), SESSION, "", .Some(0))
+                fail Blocked { response: set_cookie(workos, redirect("/"), SESSION, "", .Some(0)) }
             }
+            fail Blocked { response: http.Response.text(503, "Cannot refresh right now. Please retry.\n").with_header("Retry-After", "5") }
         }
-        refreshed.push(now)
-        session.refreshed = refreshed
-        Sessions.save(id, session.clone())
     }
-    dashboard_page(session, now)
+    let at = std.time.wall_ns() / 1_000_000_000
+    if next.claims.exp <= at { fail Blocked { response: http.Response.text(503, "Invalid token lifetime.") } }
+    next.refreshed = session.refreshed.clone()
+    next.refreshed.push(at)
+    Sessions.save(id, next.clone())
+    next
+}
+
+priv fn dashboard(workos: WorkOS, req: http.Request) -> http.Response
+    needs { http.Client, Sessions, std.sys.Clock, std.sys.Stdio } fails { Blocked } {
+    let session = require_session(workos, req)?
+    dashboard_page(session, std.time.wall_ns() / 1_000_000_000)
+}
+
+/// Demo shortcut. Use the real exchange even when the access token is still live.
+priv fn refresh_now(workos: WorkOS, req: http.Request) -> http.Response
+    needs { http.Client, Sessions, std.sys.Clock, std.sys.Stdio } fails { Blocked } {
+    let _ = require_session(workos, req, true)?
+    redirect("/dashboard")
 }
 
 /// Ends the local session, then AuthKit's. `SameSite=Lax` keeps other sites from posting here

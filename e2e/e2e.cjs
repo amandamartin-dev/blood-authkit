@@ -1,51 +1,30 @@
-// End-to-end test against real WorkOS, in a real browser. Takes about 6 minutes, because it waits for
-// a real access token to expire. Never prints a key or token. From the repo's root:
-//   npm install --no-save --prefix e2e playwright && npx --prefix e2e playwright install chromium
-//   node e2e/e2e.cjs
-// It creates users, so it needs a sandbox: WORKOS_CLIENT_ID and WORKOS_API_KEY from the environment,
-// or else a temporary WorkOS environment, which it creates and saves in e2e/workos-env.json.
-const { spawn, execFileSync } = require('child_process')
-const fs = require('fs'), path = require('path'), crypto = require('crypto'), net = require('net')
+// ./setup.sh --verify drives hosted signup, verification, forced refresh and logout.
+// ./setup.sh --full also checks real expiry and revocation. Use only the demo sandbox.
+const { spawn } = require('child_process')
+const path = require('path'), crypto = require('crypto'), net = require('net')
 const { chromium } = require('playwright')
-
-const APP = 'http://localhost:8000', REPO = path.join(__dirname, '..'), SAVED = path.join(__dirname, 'workos-env.json')
+const APP = 'http://localhost:8000', REPO = path.join(__dirname, '..')
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 let failed = 0, log = ''
 const check = (name, ok, detail = '') => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  (' + detail + ')' : ''}`); return ok }
 
-function credentials() {
-  let { WORKOS_CLIENT_ID: id, WORKOS_API_KEY: key } = process.env
-  if (!id || !key) {
-    if (!fs.existsSync(SAVED)) {
-      console.log('Creating a temporary WorkOS environment...')
-      const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx'
-      fs.writeFileSync(SAVED, execFileSync(npx, ['--yes', 'workos@0.24.0', 'profile', 'provision', '--json'], { stdio: ['ignore', 'pipe', 'ignore'] }), { mode: 0o600 })
-    }
-    ({ clientId: id, apiKey: key } = JSON.parse(fs.readFileSync(SAVED, 'utf8')).data)
-  }
-  if (key.startsWith('sk_live')) throw new Error('That is a production API key. This test creates users, so use a sandbox or temporary environment.')
-  return { id, key }
-}
-
 async function main() {
-  const { id, key } = credentials()
+  process.chdir(REPO)
+  const { credentials } = await import('../scripts/setup.mjs')
+  const { WORKOS_CLIENT_ID: id, WORKOS_API_KEY: key } = credentials(false, () => {
+    throw new Error('Run ./setup.sh --verify first.')
+  })
   const api = async (method, p, body) => {
-    const r = await fetch('https://api.workos.com' + p, { method, headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) })
+    const r = await fetch('https://api.workos.com' + p, { method, redirect: 'error', signal: AbortSignal.timeout(15000), headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) })
     const text = await r.text()
     return { status: r.status, data: text ? JSON.parse(text) : {} }
   }
-  for (const [p, uri] of [['redirect_uris', `${APP}/callback`], ['logout_uris', APP]]) {
-    const have = (await api('GET', `/user_management/${p}?limit=100`)).data.data || []
-    if (!have.some(x => x.uri === uri)) check(`register ${uri} in ${p}`, (await api('POST', `/user_management/${p}`, { uri })).status === 201)
-  }
-
   const busy = await new Promise(r => { const s = net.connect(8000, '127.0.0.1'); s.on('connect', () => { s.destroy(); r(true) }); s.on('error', () => r(false)) })
   if (busy) throw new Error('Port 8000 is in use. Free it and run this again.')
-  const [cmd, ...args] = (process.env.APP_CMD || 'blood run').split(' ')
-  const app = spawn(cmd, args, { cwd: REPO, detached: true, env: { ...process.env, WORKOS_CLIENT_ID: id, WORKOS_API_KEY: key, WORKOS_REDIRECT_URL: `${APP}/callback` } })
+  const app = spawn('blood', ['run'], { cwd: REPO, detached: true, env: { ...process.env, WORKOS_CLIENT_ID: id, WORKOS_API_KEY: key, WORKOS_REDIRECT_URL: `${APP}/callback` } })
   app.on('error', e => { log += e.message })
   for (const s of [app.stdout, app.stderr]) s.on('data', d => { log += d })
-  const stop = () => { try { process.kill(-app.pid) } catch {} }
+  const stop = () => { if (app.pid && app.exitCode === null) try { process.kill(-app.pid) } catch {} }
   process.on('exit', stop); for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => process.exit(1))
   let up = false
   for (let i = 0; i < 120 && !up && app.exitCode === null; i++) { await sleep(1000); up = await fetch(APP).then(r => r.ok, () => false) }
@@ -59,7 +38,7 @@ async function main() {
   const settled = p => p.waitForLoadState('networkidle')
   const fill = async (p, type, value) => { const box = p.locator(`input[type=${type}]:visible`).first(); await box.waitFor(); await settled(p); await box.fill(value); await p.locator('button[type=submit]:visible').first().click() }
   const onDashboard = async p => p.waitForURL(`${APP}/dashboard`, { timeout: 15000 }).then(async () => (await p.innerText('body')).includes(email), () => false)
-  const why = () => (log.match(/.*(Sign-in failed|refresh failed).*/g) || []).pop() || ''
+  const why = () => log.includes('Sign-in failed') ? 'code exchange failed' : ''
   try {
     let [c, p] = await open()
     await p.goto(APP); await p.click('text=sign up')
@@ -68,14 +47,22 @@ async function main() {
     // WorkOS never sends mail to .test addresses, so the code comes from the API.
     let found
     for (let i = 0; i < 15 && !found; i++) { await sleep(1000); found = ((await api('GET', '/events?events=email_verification.created&limit=20&order=desc')).data.data || []).map(e => e.data).find(d => d.email === email) }
+    if (!check('verification event for this test user', !!found?.id)) return
     const { code } = (await api('GET', `/user_management/email_verification/${found.id}`)).data
+    if (!check('verification code available through sandbox API', !!code)) return
     await settled(p); await p.locator('input:not([aria-hidden])').first().focus(); await p.keyboard.type(code, { delay: 60 })
     if (!check('sign-up reaches the dashboard: Blood exchanged the code with WorkOS', await onDashboard(p), why())) return
     check('the donor card shows the WorkOS user and session', /^user_/.test(await p.innerText('#uid')) && /^session_/.test(await p.innerText('#sid')))
     const cookies = await c.cookies(APP)
     check('the browser only holds a random session ID', cookies.length === 1 && /^[0-9a-f]{64}$/.test(cookies[0].value) && cookies[0].httpOnly)
+    await p.getByRole('button', { name: 'Refresh now' }).click()
+    await p.locator('.slot svg').first().waitFor()
+    check('refresh now stamps the card once', await p.locator('.slot svg').count() === 1)
+    await p.reload()
+    check('the stamp persists after reloading', await p.locator('.slot svg').count() === 1)
     await p.click('text=log out'); await p.waitForURL(`${APP}/`).catch(() => {})
-    check('logout returns to the home page, signed out', p.url() === `${APP}/` && (await p.innerText('body')).includes('no blood is collected'), p.url().split('?')[0])
+    check('logout returns to the home page, signed out', p.url() === `${APP}/` && (await p.innerText('body')).includes('no blood is collected'))
+    if (process.argv[2] === 'quick') return
 
     const login = async b => { const [c, p] = await open(undefined, b); await p.goto(`${APP}/dashboard`); await fill(p, 'email', email); await fill(p, 'password', password); return [c, p, await onDashboard(p)] }
     const user = (await api('GET', `/user_management/users?email=${encodeURIComponent(email)}`)).data.data[0].id
@@ -104,7 +91,7 @@ async function main() {
     check('an expired token is refreshed', kept && out)
   } finally { await browser.close(); await watcher?.close(); stop() }
 }
-main().catch(e => { failed++; console.log('FAIL ', e.message.split('\n')[0]) }).finally(() => {
-  if (failed && log) console.log('\nServer log:\n' + log.slice(-2000))
+// Browser errors and raw server logs may contain callback URLs or private inputs.
+main().catch(e => { failed++; console.log('FAIL', e.name, 'during browser verification') }).finally(() => {
   console.log(failed ? `\n${failed} failed` : '\nAll passed'); process.exit(failed ? 1 : 0)
 })
