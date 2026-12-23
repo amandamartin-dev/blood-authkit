@@ -1,0 +1,86 @@
+name: Live AuthKit validation
+on:
+  push:
+    branches: [validation/authkit-e0575d4]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: e0575d4ed9da15e890ffded415f72f30b21327c5
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Confirm clean checkout and install Blood per the agent instructions
+        run: |
+          git rev-parse HEAD
+          test -z "$(git status --porcelain)"
+          test ! -e .env && test ! -d e2e/node_modules
+          test -z "${WORKOS_API_KEY:-}" && test -z "${WORKOS_CLIENT_ID:-}"
+          node -v && npm -v && npx -v
+          installer=$(mktemp)
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.19/tools/install/install.sh -o "$installer"
+          sh "$installer" --version 0.0.19
+          rm -f "$installer"
+          export PATH="$HOME/.blood/bin:$PATH"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          blood --version
+      - name: Run the README prompt on an untouched checkout
+        run: |
+          ./setup.sh --verify
+          test "$(stat -c %a .env)" = 600
+          git check-ignore -q .env
+          git diff --exit-code --quiet
+          node -e "require('node:net').createServer().listen(8000,'127.0.0.1',function(){this.close()})"
+      - name: Check repeat setup, layout, natural expiry and session revocation
+        run: |
+          cp .env "$RUNNER_TEMP/first.env"
+          trap 'git restore -- e2e/e2e.cjs; rm -f "$RUNNER_TEMP/first.env"' EXIT
+          node <<'NODE'
+          const fs = require('fs')
+          const f = 'e2e/e2e.cjs'
+          const src = fs.readFileSync(f, 'utf8')
+          const marker = "    await p.click('text=log out');"
+          if (!src.includes(marker)) throw Error('missing check point')
+          const extra = async () => {
+            for (const [width, height] of [[1280,800],[375,812]]) {
+              await p.setViewportSize({width,height})
+              await p.waitForTimeout(500)
+              const metrics = await p.evaluate(() => {
+                const rect = s => document.querySelector(s).getBoundingClientRect()
+                const shown = s => rect(s).width>0 && rect(s).left >= 0 && rect(s).right <= innerWidth
+                return {fits:document.documentElement.scrollWidth<=innerWidth,
+                  controls:shown('#refresh button') && shown('form[action="/logout"] button'),
+                  card:shown('.card') && shown('.slot svg'), timer:/^\d+:\d\d$/.test(document.querySelector('#left').textContent),
+                  webgl:!!document.querySelector('#bag').getContext('webgl2')}
+              })
+              console.log('Layout',width,JSON.stringify(metrics))
+              if (metrics.fits && metrics.controls && metrics.card && metrics.timer) {
+                await p.screenshot({path:process.env.RUNNER_TEMP+'/screens/dashboard-'+width+'.png',fullPage:true,
+                  mask:[p.locator('dl'),p.locator('#bars'),p.locator('#din')],maskColor:'#443c3a'})
+              }
+            }
+          }
+          fs.writeFileSync(f,src.replace(marker, '    await ('+extra.toString()+')()\n'+marker))
+          NODE
+          mkdir -p "$RUNNER_TEMP/screens"
+          ./setup.sh --full
+          cmp -s .env "$RUNNER_TEMP/first.env"
+          echo "Temporary environment reused"
+      - name: Save masked dashboard previews
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: masked-layout
+          path: ${{ runner.temp }}/screens/dashboard-*.png
+          if-no-files-found: ignore
+          retention-days: 1
+      - name: Clean up local test credentials
+        if: always()
+        run: rm -f .env "$RUNNER_TEMP/first.env"
