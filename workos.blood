@@ -3,7 +3,7 @@ namespace authkit
 
 priv const API: str = "https://api.workos.com"
 
-/// The same settings as Laravel's WorkOS starter kit.
+/// AuthKit credentials and callback URL for this app.
 pub struct WorkOS {
     pub client_id: str
     pub api_key: str

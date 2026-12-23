@@ -65,6 +65,4 @@ Start with [routes and cookies](app.blood), [WorkOS requests](workos.blood) and 
 
 [AuthKit docs](https://workos.com/docs/authkit) · [Session resilience](https://workos.com/docs/authkit/session-resilience) · [API reference](https://workos.com/docs/reference/authkit)
 
-This demo shares the Laravel starter kit's environment variable names with chan's [Go](https://github.com/chantastic/laravel-go-authkit) and [Rust](https://github.com/chantastic/laravel-rust-authkit) demos.
-
 [MIT](LICENSE)

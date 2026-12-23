@@ -1,6 +1,6 @@
 # Friction log: WorkOS AuthKit × Blood
 
-Context: Blood 0.0.19, an early pre-alpha language, on Linux x86-64. I wired WorkOS AuthKit into a plain Blood web app with `pkg/http`. There was no public Laravel Blood repo to build on: `laravel/blood`, `laravel/laravel-blood` and `laravel/blood-framework` didn't resolve on 2026-12-23. This follows chan's [Laravel for Go](https://github.com/chantastic/laravel-go-authkit/blob/main/notes/FRICTION_LOG.md) and [Laravel for Rust](https://github.com/chantastic/laravel-rust-authkit/blob/main/notes/FRICTION_LOG.md) runs.
+I integrated WorkOS AuthKit into a Blood 0.0.19 web app using `pkg/http` on Linux x86-64.
 
 Bottom line: **AuthKit is a small amount of code in Blood, and the whole flow works against the real API.** I tested it with a real browser and a temporary WorkOS environment (`workos profile provision`, CLI 0.24.0): sign-up through `/register`, email verification, the callback, the dashboard, logout, logging back in, a refresh after the real 5-minute expiry, and logging out when a revoked session's refresh fails.
 
@@ -11,32 +11,31 @@ The unmodified app passed that whole run on macOS 27.2.1 on Apple silicon (M5), 
 ### 1. The app homepage URL is deprecated, but the CLI and older guides still use it
 
 - The docs now say *"App homepage URL is deprecated"* and *"new integrations should configure a default Sign-out URI instead"* ([Sessions](https://workos.com/docs/authkit/sessions#migrating-from-app-homepage-url)).
-- **New since chan's runs, and good news:** `POST /user_management/logout_uris {"uri": "http://localhost:8000"}` works with a temporary environment's API key, and it's [documented](https://workos.com/docs/reference/authkit/logout-uri). The first one becomes the default. Logout then lands on `http://localhost:8000/`.
+- `POST /user_management/logout_uris {"uri": "http://localhost:8000"}` works with a temporary environment's API key, and it's [documented](https://workos.com/docs/reference/authkit/logout-uri). The first one becomes the default. Logout then lands on `http://localhost:8000/`.
 - Not everything has caught up:
   - `workos profile provision` (CLI 0.24.0) sets neither, and its help has no flag for it. A fresh environment lists zero redirect URIs and zero sign-out URIs.
   - `workos api ls logout` doesn't list the `logout_uris` endpoints.
   - The CLI still has `config homepage-url set`, and the installer docs still say it sets the homepage URL.
 - `PUT /user_management/app_homepage_url` still returns 200, and logout still falls back to it when there's no sign-out URI. It can't be cleared through that endpoint: `{"url": null}` returns 422.
-- I didn't reproduce chan's `app-homepage-url-not-found` page. Seeing it needs an environment that has never had either URL, and I registered a sign-out URI here before the first logout.
 - Asks: have `profile provision` set a default redirect URI and sign-out URI for localhost, or take flags for them. Add `logout_uris` to the CLI's catalog. Point `config homepage-url` at sign-out URIs.
 
 ### 2. The CLI's `config` commands reject API keys, and the hint contradicts the message
 
-- Same as chan's runs, still true in CLI 0.24.0. `workos config homepage-url set …` with `WORKOS_API_KEY` set fails with `auth_required` and says the command *"does not accept API keys"*. Its last recovery hint is *"Or set WORKOS_API_KEY before invoking the CLI."*
+- In CLI 0.24.0, `workos config homepage-url set …` with `WORKOS_API_KEY` set fails with `auth_required` and says the command *"does not accept API keys"*. Its last recovery hint is *"Or set WORKOS_API_KEY before invoking the CLI."*
 - Workaround: call the REST endpoints with the API key.
 - Ask: drop that hint, or let `config` use the API key for temporary environments.
 
 ### 3. `return_to` on logout is silently ignored
 
-- Same as chan's runs. `return_to=http://localhost:8000/?bye` isn't a registered sign-out URI, so logout went to the default one with no error.
+- `return_to=http://localhost:8000/?bye` isn't a registered sign-out URI, so logout went to the default one with no error.
 - The docs do say that `return_to` has to be a configured sign-out URI, and now the API can add one.
 - Ask: say why it was ignored, at least in non-production environments.
 
 ### 4. `@example.com` is the documented test domain, but not in a temporary environment
 
-- The [email docs](https://workos.com/docs/email) call `user@example.com` the recommended choice for test users. In a temporary environment, typing `ada@example.com` on the sign-in page sends the browser off to `dashboard.workos.com`, apparently because of the seeded test SSO connection chan's logs describe. Those runs ended on a page titled "Sign in to WorkOS". The cloud machine I used couldn't open that host, so I only saw the redirect.
+- The [email docs](https://workos.com/docs/email) call `user@example.com` the recommended choice for test users. In the temporary environment, entering `ada@example.com` on the sign-in page redirected the browser to `dashboard.workos.com`. The test machine couldn't reach that host, so I couldn't verify what happened next.
 - Workaround: `.test` addresses such as `ada@lovelace.test`.
-- Ask: seed the test connection on a domain the docs don't recommend for something else, or label the hop.
+- Ask the docs team to explain the redirect and recommend a test address for temporary environments.
 
 ### 5. A `.test` sign-up needs a code that's never sent
 
@@ -46,11 +45,7 @@ The unmodified app passed that whole run on macOS 27.2.1 on Apple silicon (M5), 
 
 ### 6. No `id_token` in the authenticate response
 
-- Still true. The response has `user`, `access_token`, `refresh_token` and `authentication_method`. The user being inline suits an app this small: there's no second request. It only gets in the way of generic OpenID Connect libraries, which is what chan's logs describe.
-
-### 7. Temporary environments can't be deleted
-
-- Carried over from chan's runs, not re-tested. This run left one behind too.
+- The response included `user`, `access_token`, `refresh_token` and `authentication_method`. The app reads the user directly from the response, so it doesn't need a second request.
 
 ## Blood (FYI), ranked by severity
 
